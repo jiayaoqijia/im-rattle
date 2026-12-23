@@ -1,0 +1,71 @@
+-- Copyright 2026 The im-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The bits of a hash, level by level: those below `shift + 5` are those below `shift` and the five of the slot.
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.im.specs use mask
+from native.Nat use
+    add-mul-div_right, add-mul-mod_self_right, div-add-mod, div-eq_of_lt, mod-eq_of_lt, mod-lt, mul-add,
+    mul-add-mod_self_left, mul-le-mul_right, mul-le-mul_left, mul-suc, mul_assoc, mul_comm, one-le-pow, pow-add,
+    pow-le-pow_right
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub power_pos : (s : ℕ) → zero < 2 ^ s
+power_pos s = one-le-pow s 2 (omega)
+
+pub split_mod : (h a : ℕ) → zero < a → h % (a * 32) ≡ h % a + a * (h / a % 32)
+split_mod h a pos =
+    let q = h / a in
+    let e1 : a * q + h % a ≡ h = div-add-mod h a in
+    let e2 : 32 * (q / 32) + q % 32 ≡ q = div-add-mod q 32 in
+    let c_lt : q % 32 < 32 = mod-lt q (omega) in
+    let r_lt : h % a < a = mod-lt h pos in
+    let spread : a * q ≡ a * 32 * (q / 32) + a * (q % 32) =
+        ap (λ x. a * x) (sym e2) ∙ mul-add a (32 * (q / 32)) (q % 32)
+        ∙ ap (λ x. x + a * (q % 32)) (sym (mul_assoc a 32 (q / 32))) in
+    let whole : h ≡ a * 32 * (q / 32) + (a * (q % 32) + h % a) = omega only (e1, spread) in
+    let le : a * (q % 32) ≤ a * 31 = mul-le-mul_left a (omega only (c_lt)) in
+    let is : a * 32 ≡ a * 31 + a = mul-suc a 31 in
+    let small : a * (q % 32) + h % a < a * 32 = omega only (le, is, r_lt) in
+    ap (λ x. x % (a * 32)) whole ∙ mul-add-mod_self_left (a * 32) (q / 32) (a * (q % 32) + h % a)
+    ∙ mod-eq_of_lt small ∙ omega
+
+pub split_pow : (h s : ℕ) → h % 2 ^ (s + 5) ≡ h % 2 ^ s + 2 ^ s * mask h s
+split_pow h s = ap (λ m. h % m) (pow-add 2 s 5) ∙ split_mod h (2 ^ s) (power_pos s)
+
+pub lower_bits : (p j a : ℕ) → p < a → (p + j * a) % a ≡ p
+lower_bits p j a lt = add-mul-mod_self_right p j a ∙ mod-eq_of_lt lt
+
+pub upper_bits : (p j a : ℕ) → zero < a → p < a → (p + j * a) / a ≡ j
+upper_bits p j a pos lt = add-mul-div_right p j pos ∙ ap (λ x. x + j) (div-eq_of_lt lt) ∙ omega
+
+-- The bits below `shift` and the slot, read back from the bits below `shift + 5`.
+pub bits_of : (h s p j : ℕ) → p < 2 ^ s → h % 2 ^ (s + 5) ≡ p + j * 2 ^ s → (h % 2 ^ s ≡ p) × (mask h s ≡ j)
+bits_of h s p j lt is =
+    let a = 2 ^ s in
+    let both : h % a + mask h s * a ≡ p + j * a = ap (λ x. h % a + x) (mul_comm (mask h s) a) ∙ sym (split_pow h s) ∙ is in
+    let r_lt : h % a < a = mod-lt h (power_pos s) in
+    ( sym (lower_bits (h % a) (mask h s) a r_lt) ∙ ap (λ x. x % a) both ∙ lower_bits p j a lt
+    , sym (upper_bits (h % a) (mask h s) a (power_pos s) r_lt) ∙ ap (λ x. x / a) both ∙ upper_bits p j a (power_pos s) lt )
+
+pub bits_to : (h s p j : ℕ) → h % 2 ^ s ≡ p → mask h s ≡ j → h % 2 ^ (s + 5) ≡ p + j * 2 ^ s
+bits_to h s p j low slot =
+    split_pow h s ∙ ap (λ x. x + 2 ^ s * mask h s) low ∙ ap (λ y. p + 2 ^ s * y) slot ∙ ap (λ z. p + z) (mul_comm (2 ^ s) j)
+
+pub mask_lt : (h s : ℕ) → mask h s < 32
+mask_lt h s = mod-lt (h / 2 ^ s) (omega)
+
+-- The prefix of a child node is below its level.
+pub prefix_lt : (s p j : ℕ) → p < 2 ^ s → j < 32 → p + j * 2 ^ s < 2 ^ (s + 5)
+prefix_lt s p j lt jl =
+    let a = 2 ^ s in
+    let le : j * a ≤ 31 * a = mul-le-mul_right a (omega only (jl)) in
+    let is : 2 ^ (s + 5) ≡ 31 * a + a = pow-add 2 s 5 ∙ mul-suc a 31 ∙ ap (λ y. y + a) (mul_comm a 31) in
+    omega only (le, is, lt)
+
+-- At the last level, the bits are all of a 32-bit hash.
+pub all_bits : (h s : ℕ) → 32 ≤ s + 5 → h < 4294967296 → h % 2 ^ (s + 5) ≡ h
+all_bits h s deep small =
+    let big : 2 ^ 32 ≤ 2 ^ (s + 5) = pow-le-pow_right (omega) deep in
+    let is : 2 ^ 32 ≡ 4294967296 = refl in
+    mod-eq_of_lt (omega only (big, is, small))

@@ -1,0 +1,39 @@
+// Copyright 2026 The im-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Keeps the prices of a shop in a persistent map: each change makes a new version, and the old ones stay as they were.
+
+ghost { from Rattle.im.specs use lookup };
+
+use im::HashMap;
+use std::clone::ExactClone;
+use std::hash::Hash;
+
+/// A new version with one price changed. The old version stays as it was.
+pub fn reprice<K: Hash + Clone + ExactClone + Drop>(prices: &HashMap<K, u64>, item: K, price: u64) -> HashMap<K, u64>
+    ensures { lookup (K-PartialEq.eq item) result ≡ Some price }
+{
+    prices.update(item, price)
+}
+
+#[unconfined]
+fn main() {
+    let mut monday: HashMap<u64, u64> = HashMap::new();
+    monday.insert(1, 250);
+    monday.insert(2, 120);
+    monday.insert(3, 99);
+
+    // Tuesday's prices share every node with Monday's but the path to the item that changed.
+    let tuesday = reprice(&monday, 2, 150);
+    assert!(monday.get(&2) == Some(&120));
+    assert!(tuesday.get(&2) == Some(&150));
+
+    // Wednesday drops an item; Tuesday still has it.
+    let wednesday = tuesday.without(&3);
+    assert!(wednesday.len() == 2 && tuesday.len() == 3);
+    assert!(!wednesday.contains_key(&3) && tuesday.contains_key(&3));
+
+    println!("monday: item 2 costs {}", monday.get(&2).copied().unwrap_or(0));
+    println!("tuesday: item 2 costs {}", tuesday.get(&2).copied().unwrap_or(0));
+    println!("wednesday: {} items, tuesday: {} items", wednesday.len(), tuesday.len());
+}

@@ -1,0 +1,210 @@
+-- Copyright 2026 The im-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The map: its root, shared by its clones, and its size. `checked` and `refused` are bit-vec-rattle's
+-- (proofs/Vectors.antt).
+from RattleGenerated.Prelude use ThisTarget, inl, inr
+mod Mapping {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.im.crate.needs {𝓁} as needs
+from Rattle.alloc.contracts use vec-impl-Clone-for-Vec-T-A-members
+from Rattle.alloc.contracts {𝓁} use alloc-impl-Allocator-for-Global-members
+from Rattle.core.contracts use option-Option-impl-Clone-members
+from Rattle.core.specs.Lemmas.Traits.Clone use either_equal
+from Rattle.core.specs.Numbers.Int use SomeIf
+from Rattle.core.specs.Traits.Hash use Hashes
+from Rattle.im.contracts use impl-Clone-for-Entry-K-V-members
+from Rattle.im.crate.proofs.Building use empty_inv, law, pairs_empty
+from Rattle.im.specs use InNode, Puts, Removes, found, is_some, lookup, make, pairs, value_of
+from native.List use length, replicate
+from std.Bool use cond
+from std.Option use Option, none, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub checked : {result : Option ℕ} {space n m : ℕ} → space ≡ 2 ^ 64 → SomeIf result (n < space) n → result ≡ some m
+    → (n < 2 ^ 64) × (m ≡ n)
+checked {result = some it} {m = m} wide (fits, is) found =
+    (omega only (fits, wide), sym (some-injective it m found) ∙ is)
+checked {result = none} _ _ found = absurd (grind only (found))
+
+pub refused : {result : Option ℕ} {space n : ℕ} → space ≡ 2 ^ 64 → SomeIf result (n < space) n → result ≡ none
+    → 2 ^ 64 ≤ n
+refused {result = some _} _ _ missing = absurd (grind only (missing))
+refused {result = none} wide over _ = omega only (wide, over)
+
+-- ---- An empty map
+
+pub impl-HashMap-K-V-S-with_hasher-invariant_of-result : needs.impl-HashMap-K-V-S-with_hasher-invariant_of-result-goal
+impl-HashMap-K-V-S-with_hasher-invariant_of-result g known =
+    let slots = known.new.ensures.value ∙ known.empty_slots.ensures.value in
+    record { sound = ( subst (λ l. InNode g.K-PartialEq.eq (Hashes g.S-BuildHasher.starts g.K-Hash.hash) 0 0 0 (make l)) (sym slots)
+        (empty_inv g.K-PartialEq.eq (Hashes g.S-BuildHasher.starts g.K-Hash.hash) 0 0 0 32 refl)
+    , ap length (ap (λ l. pairs (make l)) slots ∙ pairs_empty 32) ) }
+
+pub impl-HashMap-K-V-S-with_hasher-returns : needs.impl-HashMap-K-V-S-with_hasher-returns-goal
+impl-HashMap-K-V-S-with_hasher-returns g known =
+    ap (λ l. pairs (make l)) (known.new.ensures.value ∙ known.empty_slots.ensures.value) ∙ pairs_empty 32
+
+-- ---- Putting a pair in
+
+pub impl-HashMap-K-V-S-insert-node_insert-result-requires : needs.impl-HashMap-K-V-S-insert-node_insert-result-requires-goal
+impl-HashMap-K-V-S-insert-node_insert-result-requires g known =
+    let members = vec-impl-Clone-for-Vec-T-A-members _ _ (option-Option-impl-Clone-members _
+        (impl-Clone-for-Entry-K-V-members _ _ g.K-Clone g.K-ExactClone g.V-Clone g.V-ExactClone)) alloc-impl-Allocator-for-Global-members in
+    let copied = either_equal {R = members.is_clone} (law members.exact tt) _ _ known.make_mut.ensures.value in
+    let z : known.hash.result % 2 ^ 0 ≡ 0 = omega in
+    ( subst (λ q. InNode g.K-PartialEq.eq (Hashes g.S-BuildHasher.starts g.K-Hash.hash) 0 q 0 (make known.make_mut.result.old)) (sym z)
+        (subst (λ l. InNode g.K-PartialEq.eq (Hashes g.S-BuildHasher.starts g.K-Hash.hash) 0 0 0 (make l)) (sym copied)
+          known.invariant_of-self.sound.0)
+    , (known.hash_with.result, known.hash_with.ensures.value, known.hash.is)
+    , omega )
+
+pub impl-HashMap-K-V-S-insert-panic!abort-allowed : needs.impl-HashMap-K-V-S-insert-panic!abort-allowed-goal
+impl-HashMap-K-V-S-insert-panic!abort-allowed g known _ =
+    let over = refused (sym known.target-width ∙ known.wide_words.address_space) known.checked_add.ensures.value
+        known.in-None-checked_add.is in
+    let size = ap length known.fields_of-self.is ∙ known.invariant_of-self.sound.1 in
+    inl (omega only (over, size))
+
+pub impl-HashMap-K-V-S-insert-returns : needs.impl-HashMap-K-V-S-insert-returns-goal
+impl-HashMap-K-V-S-insert-returns g known =
+    let members = vec-impl-Clone-for-Vec-T-A-members _ _ (option-Option-impl-Clone-members _
+        (impl-Clone-for-Entry-K-V-members _ _ g.K-Clone g.K-ExactClone g.V-Clone g.V-ExactClone)) alloc-impl-Allocator-for-Global-members in
+    let copied = either_equal {R = members.is_clone} (law members.exact tt) _ _ known.make_mut.ensures.value in
+    let eq = g.K-PartialEq.eq in
+    let r = known.node_insert-result.ensures in
+    let rF = r.value ∙ ap (λ l. found (eq known.args.key) (pairs (make l))) copied in
+    let back = ap (lookup (eq known.args.key)) (sym known.fields_of-self.is) in
+    elim known.match-result.branch [
+      | inl way ↦ way.value-is ∙ sym (ap value_of (sym rF ∙ way.in-Some.is)) ∙ back
+      | inr way ↦ way.value-is ∙ sym (ap value_of (sym rF ∙ way.in-None.is)) ∙ back
+    ]
+
+pub impl-HashMap-K-V-S-insert-returns-clause-after : needs.impl-HashMap-K-V-S-insert-returns-clause-after-goal
+impl-HashMap-K-V-S-insert-returns-clause-after g known =
+    let members = vec-impl-Clone-for-Vec-T-A-members _ _ (option-Option-impl-Clone-members _
+        (impl-Clone-for-Entry-K-V-members _ _ g.K-Clone g.K-ExactClone g.V-Clone g.V-ExactClone)) alloc-impl-Allocator-for-Global-members in
+    let copied = either_equal {R = members.is_clone} (law members.exact tt) _ _ known.make_mut.ensures.value in
+    let eq = g.K-PartialEq.eq in
+    let r = known.node_insert-result.ensures in
+    let put = subst (λ l. Puts eq known.args.key known.args.value (pairs (make l)) (pairs (make known.make_mut.result.new))) copied r.after in
+    let new_is : known.args.self.new ≡ pairs (make known.make_mut.result.new) =
+        known.end-self ∙ ap (λ l. pairs (make l)) known.make_mut.ensures.unnamed-2 in
+    subst (λ l. Puts eq known.args.key known.args.value l known.args.self.new) (sym known.fields_of-self.is)
+      (subst (Puts eq known.args.key known.args.value (pairs (make known.fields_of-self.root))) (sym new_is) put)
+
+pub impl-HashMap-K-V-S-insert-invariant_of-self : needs.impl-HashMap-K-V-S-insert-invariant_of-self-goal
+impl-HashMap-K-V-S-insert-invariant_of-self g known =
+    let members = vec-impl-Clone-for-Vec-T-A-members _ _ (option-Option-impl-Clone-members _
+        (impl-Clone-for-Entry-K-V-members _ _ g.K-Clone g.K-ExactClone g.V-Clone g.V-ExactClone)) alloc-impl-Allocator-for-Global-members in
+    let copied = either_equal {R = members.is_clone} (law members.exact tt) _ _ known.make_mut.ensures.value in
+    let eq = g.K-PartialEq.eq in
+    let hs = Hashes g.S-BuildHasher.starts g.K-Hash.hash in
+    let r = known.node_insert-result.ensures in
+    let rnew = known.make_mut.result.new in
+    let bq = known.make_mut.ensures.unnamed-2 in
+    let z : known.hash.result % 2 ^ 0 ≡ 0 = omega in
+    let placed : InNode eq hs 0 0 0 (make known.borrow-make_mut.new) =
+        subst (λ l. InNode eq hs 0 0 0 (make l)) (sym bq) (subst (λ q. InNode eq hs 0 q 0 (make rnew)) z r.placed) in
+    let rF = r.value ∙ ap (λ l. found (eq known.args.key) (pairs (make l))) copied in
+    let grown = r.after.size in
+    let old_len : length (pairs (make known.make_mut.result.old)) ≡ known.fields_of-self.size =
+        ap (λ l. length (pairs (make l))) copied ∙ known.invariant_of-self.sound.1 in
+    let new_len : length (pairs (make known.borrow-make_mut.new)) ≡ length (pairs (make rnew)) = ap (λ l. length (pairs (make l))) bq in
+    let fq = ap {B = ℕ} (λ o. cond (is_some o) 0 1) (sym r.value) in
+    record { sound = (placed,
+      elim known.match-result.branch [
+        | inl way ↦
+            let c : ◌≡◌ {A = ℕ} (cond (is_some (found (eq known.args.key) (pairs (make known.make_mut.result.old)))) 0 1) 0 =
+                fq ∙ ap {B = ℕ} (λ o. cond (is_some o) 0 1) way.in-Some.is in
+            omega only (grown, old_len, new_len, c, way.self-size-is)
+        | inr way ↦
+            let c : ◌≡◌ {A = ℕ} (cond (is_some (found (eq known.args.key) (pairs (make known.make_mut.result.old)))) 0 1) 1 =
+                fq ∙ ap {B = ℕ} (λ o. cond (is_some o) 0 1) way.in-None.is in
+            let sum = checked (sym known.target-width ∙ known.wide_words.address_space) way.checked_add.ensures.value
+                way.in-Some-checked_add.is in
+            omega only (grown, old_len, new_len, c, way.self-size-is, sum.1)
+      ]) }
+
+-- ---- Taking a pair out
+
+pub impl-HashMap-K-V-S-remove-node_remove-requires : needs.impl-HashMap-K-V-S-remove-node_remove-requires-goal
+impl-HashMap-K-V-S-remove-node_remove-requires g known =
+    let members = vec-impl-Clone-for-Vec-T-A-members _ _ (option-Option-impl-Clone-members _
+        (impl-Clone-for-Entry-K-V-members _ _ g.K-Clone g.K-ExactClone g.V-Clone g.V-ExactClone)) alloc-impl-Allocator-for-Global-members in
+    let copied = either_equal {R = members.is_clone} (law members.exact tt) _ _ known.make_mut.ensures.value in
+    let z : known.hash.result % 2 ^ 0 ≡ 0 = omega in
+    ( subst (λ q. InNode g.K-PartialEq.eq (Hashes g.S-BuildHasher.starts g.K-Hash.hash) 0 q 0 (make known.make_mut.result.old)) (sym z)
+        (subst (λ l. InNode g.K-PartialEq.eq (Hashes g.S-BuildHasher.starts g.K-Hash.hash) 0 0 0 (make l)) (sym copied)
+          known.invariant_of-self.sound.0)
+    , (known.hash_with.result, known.hash_with.ensures.value, known.hash.is)
+    , omega )
+
+pub impl-HashMap-K-V-S-remove-overflow_sub-size : needs.impl-HashMap-K-V-S-remove-overflow_sub-size-goal
+impl-HashMap-K-V-S-remove-overflow_sub-size g known =
+    let members = vec-impl-Clone-for-Vec-T-A-members _ _ (option-Option-impl-Clone-members _
+        (impl-Clone-for-Entry-K-V-members _ _ g.K-Clone g.K-ExactClone g.V-Clone g.V-ExactClone)) alloc-impl-Allocator-for-Global-members in
+    let copied = either_equal {R = members.is_clone} (law members.exact tt) _ _ known.make_mut.ensures.value in
+    let r = known.node_remove.ensures in
+    let old_len : length (pairs (make known.make_mut.result.old)) ≡ known.fields_of-self.size =
+        ap (λ l. length (pairs (make l))) copied ∙ known.invariant_of-self.sound.1 in
+    let c : ◌≡◌ {A = ℕ} (cond (is_some (found (g.K-PartialEq.eq known.args.key.now) (pairs (make known.make_mut.result.old)))) 1 0) 1 =
+        ap {B = ℕ} (λ o. cond (is_some o) 1 0) (sym r.value ∙ known.in-Some.is) in
+    omega only (r.after.size, old_len, c)
+
+pub impl-HashMap-K-V-S-remove-returns : needs.impl-HashMap-K-V-S-remove-returns-goal
+impl-HashMap-K-V-S-remove-returns g known =
+    let members = vec-impl-Clone-for-Vec-T-A-members _ _ (option-Option-impl-Clone-members _
+        (impl-Clone-for-Entry-K-V-members _ _ g.K-Clone g.K-ExactClone g.V-Clone g.V-ExactClone)) alloc-impl-Allocator-for-Global-members in
+    let copied = either_equal {R = members.is_clone} (law members.exact tt) _ _ known.make_mut.ensures.value in
+    let eq = g.K-PartialEq.eq in
+    let r = known.node_remove.ensures in
+    let rF = r.value ∙ ap (λ l. found (eq known.args.key.now) (pairs (make l))) copied in
+    let back = ap (lookup (eq known.args.key.now)) (sym known.fields_of-self.is) in
+    elim known.match-node_remove.branch [
+      | inl way ↦ way.value-2-is ∙ sym (ap value_of (sym rF ∙ way.in-Some.is)) ∙ back
+      | inr way ↦ way.value-2-is ∙ sym (ap value_of (sym rF ∙ way.in-None.is)) ∙ back
+    ]
+
+pub impl-HashMap-K-V-S-remove-returns-clause-after : needs.impl-HashMap-K-V-S-remove-returns-clause-after-goal
+impl-HashMap-K-V-S-remove-returns-clause-after g known =
+    let members = vec-impl-Clone-for-Vec-T-A-members _ _ (option-Option-impl-Clone-members _
+        (impl-Clone-for-Entry-K-V-members _ _ g.K-Clone g.K-ExactClone g.V-Clone g.V-ExactClone)) alloc-impl-Allocator-for-Global-members in
+    let copied = either_equal {R = members.is_clone} (law members.exact tt) _ _ known.make_mut.ensures.value in
+    let eq = g.K-PartialEq.eq in
+    let r = known.node_remove.ensures in
+    let cut = subst (λ l. Removes eq (eq known.args.key.now) (pairs (make l)) (pairs (make known.make_mut.result.new))) copied r.after in
+    let new_is : known.args.self.new ≡ pairs (make known.make_mut.result.new) =
+        known.end-self ∙ ap (λ l. pairs (make l)) known.make_mut.ensures.unnamed-2 in
+    subst (λ l. Removes eq (eq known.args.key.now) l known.args.self.new) (sym known.fields_of-self.is)
+      (subst (Removes eq (eq known.args.key.now) (pairs (make known.fields_of-self.root))) (sym new_is) cut)
+
+pub impl-HashMap-K-V-S-remove-invariant_of-self : needs.impl-HashMap-K-V-S-remove-invariant_of-self-goal
+impl-HashMap-K-V-S-remove-invariant_of-self g known =
+    let members = vec-impl-Clone-for-Vec-T-A-members _ _ (option-Option-impl-Clone-members _
+        (impl-Clone-for-Entry-K-V-members _ _ g.K-Clone g.K-ExactClone g.V-Clone g.V-ExactClone)) alloc-impl-Allocator-for-Global-members in
+    let copied = either_equal {R = members.is_clone} (law members.exact tt) _ _ known.make_mut.ensures.value in
+    let eq = g.K-PartialEq.eq in
+    let hs = Hashes g.S-BuildHasher.starts g.K-Hash.hash in
+    let r = known.node_remove.ensures in
+    let rnew = known.make_mut.result.new in
+    let bq = known.make_mut.ensures.unnamed-2 in
+    let z : known.hash.result % 2 ^ 0 ≡ 0 = omega in
+    let placed : InNode eq hs 0 0 0 (make known.borrow-make_mut.new) =
+        subst (λ l. InNode eq hs 0 0 0 (make l)) (sym bq) (subst (λ q. InNode eq hs 0 q 0 (make rnew)) z r.placed) in
+    let old_len : length (pairs (make known.make_mut.result.old)) ≡ known.fields_of-self.size =
+        ap (λ l. length (pairs (make l))) copied ∙ known.invariant_of-self.sound.1 in
+    let new_len : length (pairs (make known.borrow-make_mut.new)) ≡ length (pairs (make rnew)) = ap (λ l. length (pairs (make l))) bq in
+    let fq = ap {B = ℕ} (λ o. cond (is_some o) 1 0) (sym r.value) in
+    record { sound = (placed,
+      elim known.match-node_remove.branch [
+        | inl way ↦
+            let c : ◌≡◌ {A = ℕ} (cond (is_some (found (eq known.args.key.now) (pairs (make known.make_mut.result.old)))) 1 0) 1 =
+                fq ∙ ap {B = ℕ} (λ o. cond (is_some o) 1 0) way.in-Some.is in
+            omega only (r.after.size, old_len, new_len, c, way.self-size-is)
+        | inr way ↦
+            let c : ◌≡◌ {A = ℕ} (cond (is_some (found (eq known.args.key.now) (pairs (make known.make_mut.result.old)))) 1 0) 0 =
+                fq ∙ ap {B = ℕ} (λ o. cond (is_some o) 1 0) way.in-None.is in
+            omega only (r.after.size, old_len, new_len, c, way.self-size-is)
+      ]) }

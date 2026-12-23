@@ -1,0 +1,21 @@
+-- Copyright 2026 The im-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Equal keys have one hash, when the hasher always starts the same way. `for_keys` is hashbrown-rattle's
+-- (proofs/Tables.antt).
+from Prim.Native.Nat use ℕ
+from Rattle.core.specs.Lemmas.Traits.Hash use hashes_alike
+from Rattle.core.specs.Traits.Hash use Digest, Hashes, IsFixed, IsFunction, State
+from std.Bool use Bool, true
+from std.Path use refl, ◌≡◌
+
+pub for_keys : {K : Type 0} {starts : Digest → State → Type 0} (hash : K → State → State) → IsFixed starts
+    → IsFunction (Hashes starts hash)
+for_keys hash fixed key m n one other =
+    fixed (hash key) m n (hashes_alike (λ write. write) (hash key) (λ _. refl) one)
+      (hashes_alike (λ write. write) (hash key) (λ _. refl) other)
+
+pub equal_keys : {K : Type 0} {starts : Digest → State → Type 0} (eq : K → K → Bool) (hash : K → State → State)
+    → IsFixed starts → ((x y : K) → eq x y ≡ true → (state : State) → hash x state ≡ hash y state)
+    → (q k : K) → eq q k ≡ true → (n m : ℕ) → Hashes starts hash q n → Hashes starts hash k m → n ≡ m
+equal_keys eq hash fixed respects q k e n m hq hk = for_keys hash fixed k n m (hashes_alike hash k (respects q k e) hq) hk

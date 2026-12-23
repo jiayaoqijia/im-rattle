@@ -1,0 +1,65 @@
+-- Copyright 2026 The im-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- A node with one occupied slot: counting the slots, and the pairs of such a node.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.im.crate.proofs.Lists use some_inj, some_none
+from Rattle.im.specs use Entry, at, entry_pairs, make, occupied, pairs
+from native.List use get_elem?, length, take
+from std.List use List, [], append-nil, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Bool use Bool, cond, false, true
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub occ1 : {A : Type 0} → Option A → ℕ
+occ1 none = 0
+occ1 (some _) = 1
+
+mod _ {A : Type 0} where
+  pub occupied_step : (xs : List (Option A)) (i : ℕ) (slot : Option A) → get_elem? xs i ≡ some slot
+      → occupied (take (suc i) xs) ≡ occupied (take i xs) + occ1 slot
+  occupied_step [] _ _ at = absurd (some_none (sym at))
+  occupied_step (none ∷ rest) zero slot at = subst (λ o. occupied (take 1 (none ∷ rest)) ≡ 0 + occ1 o) (some_inj at) refl
+  occupied_step (some x ∷ rest) zero slot at = subst (λ o. occupied (take 1 (some x ∷ rest)) ≡ 0 + occ1 o) (some_inj at) refl
+  occupied_step (none ∷ rest) (suc i) slot at = occupied_step rest i slot at
+  occupied_step (some x ∷ rest) (suc i) slot at = let step = occupied_step rest i slot at in omega only (step)
+
+  pub occupied_pos : (xs : List (Option A)) (i : ℕ) (x : A) → get_elem? xs i ≡ some (some x) → 1 ≤ occupied xs
+  occupied_pos [] _ _ at = absurd (some_none (sym at))
+  occupied_pos (none ∷ rest) zero _ at = absurd (some_none (sym (some_inj at)))
+  occupied_pos (some _ ∷ rest) zero _ _ = omega
+  occupied_pos (none ∷ rest) (suc i) x at = occupied_pos rest i x at
+  occupied_pos (some _ ∷ rest) (suc i) x at = omega
+
+mod _ {K V : Type 0} where
+  pub none_pairs : (xs : List (Option (Entry K V))) → occupied xs ≡ 0 → pairs (make xs) ≡ []
+  none_pairs [] _ = refl
+  none_pairs (none ∷ rest) z = none_pairs rest z
+  none_pairs (some _ ∷ rest) z = absurd (omega only (z))
+
+  pub lone_pairs : (xs : List (Option (Entry K V))) (i : ℕ) (e : Entry K V) → occupied xs ≡ 1
+      → get_elem? xs i ≡ some (some e) → pairs (make xs) ≡ entry_pairs e
+  lone_pairs [] _ _ _ at = absurd (some_none (sym at))
+  lone_pairs (none ∷ rest) zero _ _ at = absurd (some_none (sym (some_inj at)))
+  lone_pairs (some x ∷ rest) zero e one at =
+      let x_is : x ≡ e = some_inj (some_inj at) in
+      ap (λ r. entry_pairs x ++ r) (none_pairs rest (omega only (one))) ∙ append-nil (entry_pairs x) ∙ ap entry_pairs x_is
+  lone_pairs (none ∷ rest) (suc i) e one at = lone_pairs rest i e one at
+  lone_pairs (some x ∷ rest) (suc i) e one at = absurd (omega only (one, occupied_pos rest i e at))
+
+  pub at_make : (xs : List (Option (Entry K V))) (i : ℕ) → at (make xs) i ≡ get_elem? xs i
+  at_make [] _ = refl
+  at_make (none ∷ rest) zero = refl
+  at_make (some _ ∷ rest) zero = refl
+  at_make (none ∷ rest) (suc i) = at_make rest i
+  at_make (some _ ∷ rest) (suc i) = at_make rest i
+
+pub single_list : {A : Type 0} (xs : List A) (x : A) → length xs ≡ 1 → get_elem? xs 0 ≡ some x → xs ≡ x ∷ []
+single_list [] _ len _ = absurd (omega only (len))
+single_list (y ∷ []) x _ at = ap (λ z. z ∷ []) (some_inj at)
+single_list (y ∷ z ∷ rest) _ len _ = absurd (omega only (len))
+
+pub cond_le : (b : Bool) → cond {A = ℕ} b 1 0 ≤ 1
+cond_le true = omega
+cond_le false = omega

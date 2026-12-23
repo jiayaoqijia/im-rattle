@@ -1,0 +1,114 @@
+-- Copyright 2026 The im-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- A pair put into the slot of its key's hash is put into the node: the node's other slots have no key equal to it.
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.core.specs.Traits.Cmp use IsEquivalence
+from Rattle.im.crate.proofs.Lists use some_inj, some_none
+from Rattle.im.crate.proofs.Putting use puts_back, puts_front, removes_back, removes_front
+from Rattle.im.crate.proofs.Levels use mask_lt, power_pos
+from Rattle.im.crate.proofs.Trie use SlotIn, head_in, in_slot, index_le, node_length, node_set, pairs_cons, rest_none, route, slot_found, slot_none, slot_pairs, tail_inv
+from Rattle.im.specs use Entry, Hashed, InEntry, InNode, Puts, Removes, entry_pairs, found, make, mask, pairs
+from native.List use get_elem?, length, length-set, set, set-set
+from native.Nat use mod-lt
+from std.Bool use Bool, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ {K V : Type 0} (eq : K → K → Bool) (laws : IsEquivalence eq) (hashes : K → ℕ → Type 0)
+    (alike : (q k : K) → eq q k ≡ true → (n m : ℕ) → hashes q n → hashes k m → n ≡ m) where
+  pub puts_node : (s p i j : ℕ) (xs : List (Option (Entry K V))) → InNode eq hashes s p i (make xs) → p < 2 ^ s
+      → (key : K) (value : V) (H : ℕ) → Hashed hashes key H → mask H s ≡ i + j
+      → (old new : Option (Entry K V)) → get_elem? xs j ≡ some old → Puts eq key value (slot_pairs old) (slot_pairs new)
+      → Puts eq key value (pairs (make xs)) (pairs (make (set xs j new)))
+  puts_node _ _ _ _ [] _ _ _ _ _ _ _ _ _ at _ = absurd (some_none (sym at))
+  puts_node s p i zero (x ∷ rest) inv lt key value H hk m old new at put =
+      let tail = tail_inv eq hashes s p i x rest inv in
+      let x_is : x ≡ old = some_inj at in
+      let gone = rest_none eq hashes alike s p (suc i) rest tail lt key H hk (omega only (m)) in
+      let both = puts_front eq laws key value (slot_pairs x) (slot_pairs new) (pairs (make rest))
+          (subst (λ o. Puts eq key value (slot_pairs o) (slot_pairs new)) (sym x_is) put) gone in
+      subst (λ l. Puts eq key value l (pairs (make (new ∷ rest)))) (sym (pairs_cons x rest))
+        (subst (λ l. Puts eq key value (slot_pairs x ++ pairs (make rest)) l) (sym (pairs_cons new rest)) both)
+  puts_node s p i (suc j) (x ∷ rest) inv lt key value H hk m old new at put =
+      let tail = tail_inv eq hashes s p i x rest inv in
+      let il : i < 32 = omega only (index_le eq hashes s p (suc i) (make rest) tail) in
+      let front = slot_none eq hashes alike s p i x il (head_in eq hashes s p i x rest inv) lt key H hk (λ e. omega only (e, m)) in
+      let deeper = puts_node s p (suc i) j rest tail lt key value H hk (omega only (m)) old new at put in
+      let both = puts_back eq laws key value (slot_pairs x) (pairs (make rest)) (pairs (make (set rest j new))) front deeper in
+      subst (λ l. Puts eq key value l (pairs (make (x ∷ set rest j new)))) (sym (pairs_cons x rest))
+        (subst (λ l. Puts eq key value (slot_pairs x ++ pairs (make rest)) l) (sym (pairs_cons x (set rest j new))) both)
+
+  -- What a write into the slot of the key's hash does to the node.
+  pub finish : (s i : ℕ) (H : ℕ) (xs fin : List (Option (Entry K V))) → InNode eq hashes s (H % 2 ^ s) 0 (make xs)
+      → (key : K) (value : V) → Hashed hashes key H → mask H s ≡ i → (old : Option (Entry K V)) (e : Entry K V)
+      → get_elem? xs i ≡ some old → Puts eq key value (slot_pairs old) (entry_pairs e)
+      → InEntry eq hashes s (H % 2 ^ s) (0 + i) e → fin ≡ set xs i (some e)
+      → Puts eq key value (pairs (make xs)) (pairs (make fin)) × InNode eq hashes s (H % 2 ^ s) 0 (make fin)
+  finish s i H xs fin inv key value hk m old e at put here fin_is =
+      let lt = mod-lt H (power_pos s) in
+      let len = node_length eq hashes s (H % 2 ^ s) 0 xs inv in
+      ( subst (λ l. Puts eq key value (pairs (make xs)) (pairs (make l))) (sym fin_is)
+          (puts_node s (H % 2 ^ s) 0 i xs inv lt key value H hk (omega only (m)) old (some e) at put)
+      , subst (λ l. InNode eq hashes s (H % 2 ^ s) 0 (make l)) (sym fin_is)
+          (node_set eq hashes s (H % 2 ^ s) 0 i xs (some e) inv (omega only (len, m, mask_lt H s)) here) )
+
+  -- What a search for the key finds in the node: what it finds in the slot of the key's hash.
+  pub in_its_slot : (s i H : ℕ) (xs : List (Option (Entry K V))) → InNode eq hashes s (H % 2 ^ s) 0 (make xs)
+      → (key : K) → Hashed hashes key H → mask H s ≡ i → (old : Option (Entry K V)) → get_elem? xs i ≡ some old
+      → found (eq key) (pairs (make xs)) ≡ found (eq key) (slot_pairs old)
+  in_its_slot s i H xs inv key hk m old at =
+      let index : ◌≡◌ {A = ℕ} (mask H s - 0) i = omega only (m) in
+      route eq hashes alike s (H % 2 ^ s) 0 xs inv (mod-lt H (power_pos s)) key H hk (omega)
+      ∙ ap (λ k. in_slot (eq key) (get_elem? xs k)) index
+      ∙ ap (in_slot (eq key)) at ∙ sym (slot_found (eq key) old)
+
+  pub removes_node : (s p i j : ℕ) (xs : List (Option (Entry K V))) → InNode eq hashes s p i (make xs) → p < 2 ^ s
+      → (key : K) (H : ℕ) → Hashed hashes key H → mask H s ≡ i + j
+      → (old new : Option (Entry K V)) → get_elem? xs j ≡ some old → Removes eq (eq key) (slot_pairs old) (slot_pairs new)
+      → Removes eq (eq key) (pairs (make xs)) (pairs (make (set xs j new)))
+  removes_node _ _ _ _ [] _ _ _ _ _ _ _ _ at _ = absurd (some_none (sym at))
+  removes_node s p i zero (x ∷ rest) inv lt key H hk m old new at cut =
+      let tail = tail_inv eq hashes s p i x rest inv in
+      let x_is : x ≡ old = some_inj at in
+      let gone = rest_none eq hashes alike s p (suc i) rest tail lt key H hk (omega only (m)) in
+      let both = removes_front eq laws key (slot_pairs x) (slot_pairs new) (pairs (make rest))
+          (subst (λ o. Removes eq (eq key) (slot_pairs o) (slot_pairs new)) (sym x_is) cut) gone in
+      subst (λ l. Removes eq (eq key) l (pairs (make (new ∷ rest)))) (sym (pairs_cons x rest))
+        (subst (λ l. Removes eq (eq key) (slot_pairs x ++ pairs (make rest)) l) (sym (pairs_cons new rest)) both)
+  removes_node s p i (suc j) (x ∷ rest) inv lt key H hk m old new at cut =
+      let tail = tail_inv eq hashes s p i x rest inv in
+      let il : i < 32 = omega only (index_le eq hashes s p (suc i) (make rest) tail) in
+      let front = slot_none eq hashes alike s p i x il (head_in eq hashes s p i x rest inv) lt key H hk (λ e. omega only (e, m)) in
+      let deeper = removes_node s p (suc i) j rest tail lt key H hk (omega only (m)) old new at cut in
+      let both = removes_back eq laws key (slot_pairs x) (pairs (make rest)) (pairs (make (set rest j new))) front deeper in
+      subst (λ l. Removes eq (eq key) l (pairs (make (x ∷ set rest j new)))) (sym (pairs_cons x rest))
+        (subst (λ l. Removes eq (eq key) (slot_pairs x ++ pairs (make rest)) l) (sym (pairs_cons x (set rest j new))) both)
+
+  pub finish_cut : (s i : ℕ) (H : ℕ) (xs fin : List (Option (Entry K V))) → InNode eq hashes s (H % 2 ^ s) 0 (make xs)
+      → (key : K) → Hashed hashes key H → mask H s ≡ i → (old new : Option (Entry K V))
+      → get_elem? xs i ≡ some old → Removes eq (eq key) (slot_pairs old) (slot_pairs new)
+      → SlotIn eq hashes s (H % 2 ^ s) (0 + i) new → fin ≡ set xs i new
+      → Removes eq (eq key) (pairs (make xs)) (pairs (make fin)) × InNode eq hashes s (H % 2 ^ s) 0 (make fin)
+  finish_cut s i H xs fin inv key hk m old new at cut here fin_is =
+      let lt = mod-lt H (power_pos s) in
+      let len = node_length eq hashes s (H % 2 ^ s) 0 xs inv in
+      ( subst (λ l. Removes eq (eq key) (pairs (make xs)) (pairs (make l))) (sym fin_is)
+          (removes_node s (H % 2 ^ s) 0 i xs inv lt key H hk (omega only (m)) old new at cut)
+      , subst (λ l. InNode eq hashes s (H % 2 ^ s) 0 (make l)) (sym fin_is)
+          (node_set eq hashes s (H % 2 ^ s) 0 i xs new inv (omega only (len, m, mask_lt H s)) here) )
+
+-- Writes, a slot at a time.
+pub chain : {X : Type 0} (xs0 r_old r_new b x_old x_new fin : List X) (i : ℕ) (n e : X) → r_old ≡ xs0 → r_new ≡ b
+    → r_new ≡ set r_old i n → x_old ≡ b → x_new ≡ fin → x_new ≡ set x_old i e → fin ≡ set xs0 i e
+chain xs0 r_old r_new b x_old x_new fin i n e r0 rb rs xb xf xs =
+    sym xf ∙ xs ∙ ap (λ l. set l i e) (xb ∙ sym rb ∙ rs) ∙ set-set r_old i n e ∙ ap (λ l. set l i e) r0
+
+pub bound_after : {X : Type 0} (xs0 r_old r_new b x : List X) (i : ℕ) (n : X) → r_old ≡ xs0 → r_new ≡ b
+    → r_new ≡ set r_old i n → x ≡ b → i < length xs0 → i < length x
+bound_after xs0 r_old r_new b x i n r0 rb rs xb lt =
+    let l1 = ap length (xb ∙ sym rb ∙ rs) in
+    let l2 = length-set r_old i n in
+    let l3 = ap length r0 in
+    omega only (l1, l2, l3, lt)

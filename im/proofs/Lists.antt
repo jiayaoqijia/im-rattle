@@ -1,0 +1,309 @@
+-- Copyright 2026 The im-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The pairs of one hash: what a search finds, and what a write, a push or a removal does to it. The first four lemmas
+-- are those of hashbrown-rattle's proofs/Pairs.antt.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Traits.Cmp use IsEquivalence
+from Rattle.core.specs.Lemmas.Unsafe.Elements use at_bound, at_front, at_take, take_next
+from Rattle.im.specs use Apart, Puts, Removes, Seen, found, is_some
+from native.List use drop, get_elem?, length, length-set, set, take
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub bool_cases : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
+bool_cases true = inl refl
+bool_cases false = inr refl
+
+pub true_false : true ≡ false → ⊥
+true_false e = subst (λ b. cond b (Unit {0}) ⊥) e tt
+
+pub some_inj : {A : Type 0} {a b : A} → some a ≡ some b → a ≡ b
+some_inj {a = a} e = ap (λ o. elim o [ some z ↦ z | none ↦ a ]) e
+
+pub some_none : {A : Type 0} {a : A} → some a ≡ none → ⊥
+some_none e = subst (λ o. elim o [ some _ ↦ Unit {0} | none ↦ ⊥ ]) e tt
+
+mod _ {K V : Type 0} where
+  pub cons_hit : (t : K → Bool) (x : K × V) (xs : List (K × V)) → t x.0 ≡ true → found t (x ∷ xs) ≡ some x
+  cons_hit t x xs hit = ap (λ b. cond b (some x) (found t xs)) hit
+
+  pub cons_skip : (t : K → Bool) (x : K × V) (xs : List (K × V)) → t x.0 ≡ false → found t (x ∷ xs) ≡ found t xs
+  cons_skip t x xs miss = ap (λ b. cond b (some x) (found t xs)) miss
+
+  pub cons_gone : (t : K → Bool) (x : K × V) (xs : List (K × V)) → t x.0 ≡ false → found t xs ≡ none
+      → found t (x ∷ xs) ≡ none
+  cons_gone t x xs miss gone = cons_skip t x xs miss ∙ gone
+
+  pub tail_gone : (t : K → Bool) (x : K × V) (xs : List (K × V)) → found t (x ∷ xs) ≡ none
+      → (t x.0 ≡ false) × (found t xs ≡ none)
+  tail_gone t x xs gone =
+      elim (bool_cases (t x.0)) [
+        | inl hit ↦ absurd (some_none (sym (cons_hit t x xs hit) ∙ gone))
+        | inr miss ↦ (miss, sym (cons_skip t x xs miss) ∙ gone)
+      ]
+
+  pub fails_at : (t : K → Bool) (xs : List (K × V)) (j : ℕ) (p : K × V)
+      → found t xs ≡ none → get_elem? xs j ≡ some p → t p.0 ≡ false
+  fails_at _ [] _ _ _ at = absurd (some_none (sym at))
+  fails_at t (x ∷ xs) zero p gone at = subst (λ y. t y.0 ≡ false) (some_inj at) (tail_gone t x xs gone).0
+  fails_at t (x ∷ xs) (suc j) p gone at = fails_at t xs j p (tail_gone t x xs gone).1 at
+
+  pub append_none : (t : K → Bool) (xs ys : List (K × V)) → found t xs ≡ none → found t (xs ++ ys) ≡ found t ys
+  append_none _ [] _ _ = refl
+  append_none t (x ∷ xs) ys gone =
+      let rest = tail_gone t x xs gone in
+      cons_skip t x (xs ++ ys) rest.0 ∙ append_none t xs ys rest.1
+
+  pub append_some : (t : K → Bool) (xs ys : List (K × V)) (p : K × V) → found t xs ≡ some p
+      → found t (xs ++ ys) ≡ some p
+  append_some _ [] _ _ is = absurd (some_none (sym is))
+  append_some t (x ∷ xs) ys p is =
+      elim (bool_cases (t x.0)) [
+        | inl hit ↦ cons_hit t x (xs ++ ys) hit ∙ sym (cons_hit t x xs hit) ∙ is
+        | inr miss ↦ cons_skip t x (xs ++ ys) miss ∙ append_some t xs ys p (sym (cons_skip t x xs miss) ∙ is)
+      ]
+
+  pub last_fails : (t : K → Bool) (xs : List (K × V)) (q : K × V) → t q.0 ≡ false
+      → found t (xs ++ [ q ]) ≡ found t xs
+  last_fails t [] q miss = cons_skip t q [] miss
+  last_fails t (x ∷ xs) q miss =
+      elim (bool_cases (t x.0)) [
+        | inl hit ↦ cons_hit t x (xs ++ [ q ]) hit ∙ sym (cons_hit t x xs hit)
+        | inr other ↦ cons_skip t x (xs ++ [ q ]) other ∙ last_fails t xs q miss ∙ sym (cons_skip t x xs other)
+      ]
+
+  pub last_hits : (t : K → Bool) (xs : List (K × V)) (q : K × V) → found t xs ≡ none → t q.0 ≡ true
+      → found t (xs ++ [ q ]) ≡ some q
+  last_hits t xs q gone hit = append_none t xs [ q ] gone ∙ cons_hit t q [] hit
+
+  pub take_gone : (t : K → Bool) (xs : List (K × V)) (n : ℕ) → found t xs ≡ none → found t (take n xs) ≡ none
+  take_gone _ _ zero _ = refl
+  take_gone _ [] (suc _) _ = refl
+  take_gone t (x ∷ xs) (suc n) gone =
+      let rest = tail_gone t x xs gone in
+      cons_gone t x (take n xs) rest.0 (take_gone t xs n rest.1)
+
+  pub drop_gone : (t : K → Bool) (xs : List (K × V)) (n : ℕ) → found t xs ≡ none → found t (drop n xs) ≡ none
+  drop_gone _ _ zero gone = gone
+  drop_gone _ [] (suc _) _ = refl
+  drop_gone t (x ∷ xs) (suc n) gone = drop_gone t xs n (tail_gone t x xs gone).1
+
+  -- The loop over the pairs, a step at a time.
+  pub step_hit : (t : K → Bool) (xs : List (K × V)) (i : ℕ) (p : K × V) → get_elem? xs i ≡ some p
+      → found t (take i xs) ≡ none → t p.0 ≡ true → found t xs ≡ some p
+  step_hit _ [] _ _ at _ _ = absurd (some_none (sym at))
+  step_hit t (x ∷ xs) zero p at _ hit =
+      let x_is : x ≡ p = some_inj at in
+      cons_hit t x xs (subst (λ y. t y.0 ≡ true) (sym x_is) hit) ∙ ap some x_is
+  step_hit t (x ∷ xs) (suc i) p at gone hit =
+      let rest = tail_gone t x (take i xs) gone in
+      cons_skip t x xs rest.0 ∙ step_hit t xs i p at rest.1 hit
+
+  pub whole : (xs : List (K × V)) (n : ℕ) → length xs ≤ n → take n xs ≡ xs
+  whole [] zero _ = refl
+  whole [] (suc _) _ = refl
+  whole (x ∷ xs) zero le = absurd (omega only (le))
+  whole (x ∷ xs) (suc n) le = ap (λ r. x ∷ r) (whole xs n (omega only (le)))
+
+  -- Tests that agree find the same.
+  pub found_alike : (one other : K → Bool) (pairs : List (K × V)) → ((x : K) → one x ≡ other x)
+      → found one pairs ≡ found other pairs
+  found_alike _ _ [] _ = refl
+  found_alike one other (e ∷ rest) alike =
+      ap (λ b. cond b (some e) (found one rest)) (alike e.0)
+      ∙ ap (cond (other e.0) (some e)) (found_alike one other rest alike)
+
+  -- A removal or a write of a pair that fails the test finds what the list did.
+  pub cut_fails : (t : K → Bool) (xs : List (K × V)) (j : ℕ) (p : K × V) → get_elem? xs j ≡ some p → t p.0 ≡ false
+      → found t (take j xs ++ drop (suc j) xs) ≡ found t xs
+  cut_fails _ [] _ _ at _ = absurd (some_none (sym at))
+  cut_fails t (x ∷ xs) zero p at miss = sym (cons_skip t x xs (subst (λ y. t y.0 ≡ false) (sym (some_inj at)) miss))
+  cut_fails t (x ∷ xs) (suc j) p at miss = ap (cond (t x.0) (some x)) (cut_fails t xs j p at miss)
+
+  pub cut_gone : (t : K → Bool) (xs : List (K × V)) (j k : ℕ) → found t xs ≡ none
+      → found t (take j xs ++ drop k xs) ≡ none
+  cut_gone t xs j k gone = append_none t (take j xs) (drop k xs) (take_gone t xs j gone) ∙ drop_gone t xs k gone
+
+  pub set_fails : (t : K → Bool) (xs : List (K × V)) (i : ℕ) (p q : K × V) → get_elem? xs i ≡ some p
+      → t p.0 ≡ false → t q.0 ≡ false → found t (set xs i q) ≡ found t xs
+  set_fails _ [] _ _ _ _ _ _ = refl
+  set_fails t (x ∷ xs) zero p q at np nq =
+      cons_skip t q xs nq ∙ sym (cons_skip t x xs (subst (λ y. t y.0 ≡ false) (sym (some_inj at)) np))
+  set_fails t (x ∷ xs) (suc i) p q at np nq = ap (cond (t x.0) (some x)) (set_fails t xs i p q at np nq)
+
+  pub set_hits : (t : K → Bool) (xs : List (K × V)) (i : ℕ) (p q : K × V) → get_elem? xs i ≡ some p
+      → found t (take i xs) ≡ none → t q.0 ≡ true → found t (set xs i q) ≡ some q
+  set_hits _ [] _ _ _ at _ _ = absurd (some_none (sym at))
+  set_hits t (x ∷ xs) zero p q at _ hit = cons_hit t q xs hit
+  set_hits t (x ∷ xs) (suc i) p q at gone hit =
+      let rest = tail_gone t x (take i xs) gone in
+      cons_skip t x (set xs i q) rest.0 ∙ set_hits t xs i p q at rest.1 hit
+
+
+  pub length_push : (xs : List (K × V)) (q : K × V) → length (xs ++ [ q ]) ≡ suc (length xs)
+  length_push [] _ = refl
+  length_push (x ∷ xs) q = ap suc (length_push xs q)
+
+  pub length_cut : (xs : List (K × V)) (j : ℕ) (p : K × V) → get_elem? xs j ≡ some p
+      → length (take j xs ++ drop (suc j) xs) + 1 ≡ length xs
+  length_cut [] _ _ at = absurd (some_none (sym at))
+  length_cut (x ∷ xs) zero _ _ = omega
+  length_cut (x ∷ xs) (suc j) p at = omega only (length_cut xs j p at)
+
+  pub step_gone : (t : K → Bool) (xs : List (K × V)) (i : ℕ) (p : K × V) → get_elem? xs i ≡ some p
+      → found t (take i xs) ≡ none → t p.0 ≡ false → found t (take (i + 1) xs) ≡ none
+  step_gone t xs i p at gone miss = ap (found t) (take_next xs i at) ∙ last_fails t (take i xs) p miss ∙ gone
+
+  -- What the loop that looks for the last equal key has seen, a step on.
+  pub seen_step : (t : K → Bool) (xs : List (K × V)) (i : ℕ) (p : K × V) (a : Option ℕ) → get_elem? xs i ≡ some p
+      → t p.0 ≡ false → Seen t (take i xs) a → Seen t (take (i + 1) xs) a
+  seen_step t xs i p none at miss gone = step_gone t xs i p at gone miss
+  seen_step t xs i p (some a) at miss seen =
+      let next = take_next xs i at in
+      let front : get_elem? (take (i + 1) xs) a ≡ get_elem? (take i xs) a =
+          ap (λ l. get_elem? l a) next ∙ at_front (take i xs) [ p ] a seen.0 in
+      let longer : a < length (take (i + 1) xs) = at_bound (take (i + 1) xs) a (front ∙ seen.2) in
+      (longer, seen.1, front ∙ seen.2, seen.3)
+
+  pub seen_here : (t : K → Bool) (xs : List (K × V)) (i : ℕ) (p : K × V) → get_elem? xs i ≡ some p
+      → t p.0 ≡ true → Seen t (take (i + 1) xs) (some i)
+  seen_here t xs i p at hit =
+      let there : get_elem? (take (i + 1) xs) i ≡ some p = at_take xs (i + 1) i (omega) ∙ at in
+      (at_bound (take (i + 1) xs) i there, p, there, hit)
+
+-- With the laws of equality: a key equal to one of the list's is equal to miss other.
+mod _ {K V : Type 0} (eq : K → K → Bool) (laws : IsEquivalence eq) where
+  pub flip : (a b : K) → eq a b ≡ true → eq b a ≡ true
+  flip a b e = laws.symm b a ∙ e
+
+  pub alike_gone : (xs : List (K × V)) (a b : K) → eq a b ≡ true → found (eq a) xs ≡ none → found (eq b) xs ≡ none
+  alike_gone xs a b e gone = sym (found_alike (eq a) (eq b) xs (λ z. laws.congr a b z e)) ∙ gone
+
+  clash : (k x p : K) → eq k x ≡ true → eq k p ≡ true → eq x p ≡ false → ⊥
+  clash k x p kx kp xp = true_false (sym (sym (laws.congr k x p kx) ∙ kp) ∙ xp)
+
+  pub unique : (xs : List (K × V)) (j : ℕ) (p : K × V) (k : K) → Apart eq xs → get_elem? xs j ≡ some p
+      → eq k p.0 ≡ true → found (eq k) xs ≡ some p
+  unique [] _ _ _ _ at _ = absurd (some_none (sym at))
+  unique (x ∷ xs) zero p k _ at e =
+      let x_is : x ≡ p = some_inj at in
+      cons_hit (eq k) x xs (subst (λ y. eq k y.0 ≡ true) (sym x_is) e) ∙ ap some x_is
+  unique (x ∷ xs) (suc j) p k apart at e =
+      elim (bool_cases (eq k x.0)) [
+        | inl hit ↦ absurd (clash k x.0 p.0 hit e (fails_at (eq x.0) xs j p apart.0 at))
+        | inr miss ↦ cons_skip (eq k) x xs miss ∙ unique xs j p k apart.1 at e
+      ]
+
+  pub before_gone : (xs : List (K × V)) (i : ℕ) (p : K × V) (k : K) → Apart eq xs → get_elem? xs i ≡ some p
+      → eq k p.0 ≡ true → found (eq k) (take i xs) ≡ none
+  before_gone _ zero _ _ _ _ _ = refl
+  before_gone [] (suc _) _ _ _ at _ = absurd (some_none (sym at))
+  before_gone (x ∷ xs) (suc i) p k apart at e =
+      elim (bool_cases (eq k x.0)) [
+        | inl hit ↦ absurd (clash k x.0 p.0 hit e (fails_at (eq x.0) xs i p apart.0 at))
+        | inr miss ↦ cons_gone (eq k) x (take i xs) miss (before_gone xs i p k apart.1 at e)
+      ]
+
+  pub after_gone : (xs : List (K × V)) (j : ℕ) (p : K × V) (k : K) → Apart eq xs → get_elem? xs j ≡ some p
+      → eq k p.0 ≡ true → found (eq k) (drop (suc j) xs) ≡ none
+  after_gone [] _ _ _ _ at _ = absurd (some_none (sym at))
+  after_gone (x ∷ xs) zero p k apart at e =
+      let kx : eq k x.0 ≡ true = subst (λ y. eq k y.0 ≡ true) (sym (some_inj at)) e in
+      alike_gone xs x.0 k (flip k x.0 kx) apart.0
+  after_gone (x ∷ xs) (suc j) p k apart at e = after_gone xs j p k apart.1 at e
+
+  pub apart_cut : (xs : List (K × V)) (j : ℕ) → Apart eq xs → Apart eq (take j xs ++ drop (suc j) xs)
+  apart_cut [] zero _ = tt
+  apart_cut [] (suc _) _ = tt
+  apart_cut (x ∷ xs) zero apart = apart.1
+  apart_cut (x ∷ xs) (suc j) apart = (cut_gone (eq x.0) xs j (suc j) apart.0, apart_cut xs j apart.1)
+
+  pub apart_push : (xs : List (K × V)) (q : K × V) → Apart eq xs → found (eq q.0) xs ≡ none → Apart eq (xs ++ [ q ])
+  apart_push [] q _ _ = (refl, tt)
+  apart_push (x ∷ xs) q apart gone =
+      let rest = tail_gone (eq q.0) x xs gone in
+      (last_fails (eq x.0) xs q (laws.symm x.0 q.0 ∙ rest.0) ∙ apart.0, apart_push xs q apart.1 rest.1)
+
+  pub apart_set : (xs : List (K × V)) (i : ℕ) (p q : K × V) → Apart eq xs → get_elem? xs i ≡ some p
+      → eq q.0 p.0 ≡ true → Apart eq (set xs i q)
+  apart_set [] _ _ _ _ _ _ = tt
+  apart_set (x ∷ xs) zero p q apart at e =
+      let qx : eq q.0 x.0 ≡ true = subst (λ y. eq q.0 y.0 ≡ true) (sym (some_inj at)) e in
+      (alike_gone xs x.0 q.0 (flip q.0 x.0 qx) apart.0, apart.1)
+  apart_set (x ∷ xs) (suc i) p q apart at e =
+      let np : eq x.0 p.0 ≡ false = fails_at (eq x.0) xs i p apart.0 at in
+      let nq : eq x.0 q.0 ≡ false = laws.symm x.0 q.0 ∙ laws.congr q.0 p.0 x.0 e ∙ laws.symm p.0 x.0 ∙ np in
+      (set_fails (eq x.0) xs i p q at np nq ∙ apart.0, apart_set xs i p q apart.1 at e)
+
+  pub puts_set : (xs : List (K × V)) (i : ℕ) (p : K × V) (key : K) (value : V) → Apart eq xs → get_elem? xs i ≡ some p
+      → eq key p.0 ≡ true → Puts eq key value xs (set xs i (key, value))
+  puts_set xs i p key value apart at kp = record {
+    pairs = λ other.
+      elim (bool_cases (eq key other)) [
+        | inl ko ↦
+            let op : eq other p.0 ≡ true = sym (laws.congr key other p.0 ko) ∙ kp in
+            set_hits (eq other) xs i p (key, value) at (before_gone xs i p other apart at op) (flip key other ko)
+            ∙ sym (ap (λ b. cond b (some (key, value)) (found (eq other) xs)) ko)
+        | inr nko ↦
+            let po : eq p.0 other ≡ false = sym (laws.congr key p.0 other kp) ∙ nko in
+            set_fails (eq other) xs i p (key, value) at (laws.symm other p.0 ∙ po) (laws.symm other key ∙ nko)
+            ∙ sym (ap (λ b. cond b (some (key, value)) (found (eq other) xs)) nko)
+      ];
+    size =
+      let s : ◌≡◌ {A = ℕ} (cond (is_some (found (eq key) xs)) 0 1) 0 = ap (λ o. cond (is_some o) 0 1) (unique xs i p key apart at kp) in
+      omega only (length-set xs i (key, value), s);
+  }
+
+  pub puts_push : (xs : List (K × V)) (key : K) (value : V) → found (eq key) xs ≡ none
+      → Puts eq key value xs (xs ++ [ (key, value) ])
+  puts_push xs key value gone = record {
+    pairs = λ other.
+      elim (bool_cases (eq key other)) [
+        | inl ko ↦
+            last_hits (eq other) xs (key, value) (alike_gone xs key other ko gone) (flip key other ko)
+            ∙ sym (ap (λ b. cond b (some (key, value)) (found (eq other) xs)) ko)
+        | inr nko ↦
+            last_fails (eq other) xs (key, value) (laws.symm other key ∙ nko)
+            ∙ sym (ap (λ b. cond b (some (key, value)) (found (eq other) xs)) nko)
+      ];
+    size =
+      let s : ◌≡◌ {A = ℕ} (cond (is_some (found (eq key) xs)) 0 1) 1 = ap (λ o. cond (is_some o) 0 1) gone in
+      omega only (length_push xs (key, value), s);
+  }
+
+  pub removes_cut : (xs : List (K × V)) (j : ℕ) (p : K × V) (key : K) → Apart eq xs → get_elem? xs j ≡ some p
+      → eq key p.0 ≡ true → Removes eq (eq key) xs (take j xs ++ drop (suc j) xs)
+  removes_cut xs j p key apart at kp = record {
+    pairs = λ other.
+      elim (bool_cases (eq key other)) [
+        | inl ko ↦
+            let op : eq other p.0 ≡ true = sym (laws.congr key other p.0 ko) ∙ kp in
+            append_none (eq other) (take j xs) (drop (suc j) xs) (before_gone xs j p other apart at op)
+            ∙ after_gone xs j p other apart at op
+            ∙ sym (ap (λ b. cond b none (found (eq other) xs)) ko)
+        | inr nko ↦
+            let po : eq p.0 other ≡ false = sym (laws.congr key p.0 other kp) ∙ nko in
+            cut_fails (eq other) xs j p at (laws.symm other p.0 ∙ po)
+            ∙ sym (ap (λ b. cond b none (found (eq other) xs)) nko)
+      ];
+    size =
+      let s : ◌≡◌ {A = ℕ} (cond (is_some (found (eq key) xs)) 1 0) 1 = ap (λ o. cond (is_some o) 1 0) (unique xs j p key apart at kp) in
+      omega only (length_cut xs j p at, s);
+  }
+
+  pub removes_none : (xs : List (K × V)) (key : K) → found (eq key) xs ≡ none → Removes eq (eq key) xs xs
+  removes_none xs key gone = record {
+    pairs = λ other.
+      elim (bool_cases (eq key other)) [
+        | inl ko ↦ alike_gone xs key other ko gone ∙ sym (ap (λ b. cond b none (found (eq other) xs)) ko)
+        | inr nko ↦ sym (ap (λ b. cond b none (found (eq other) xs)) nko)
+      ];
+    size =
+      let s : ◌≡◌ {A = ℕ} (cond (is_some (found (eq key) xs)) 1 0) 0 = ap (λ o. cond (is_some o) 1 0) gone in
+      omega only (s);
+  }

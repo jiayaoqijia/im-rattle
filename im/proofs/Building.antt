@@ -1,0 +1,79 @@
+-- Copyright 2026 The im-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- New nodes: 32 empty slots, with one or two entries written in.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.im.specs use AllHashed, Entry, Hashed, InNode, entry_pairs, make, pairs
+from native.List use drop, length, replicate, set, take
+from std.List use List, [], append-nil, ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Bool use Bool
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+mod _ {A : Type 0} where
+  pub replicate_push : (n : ℕ) (x : A) → replicate (suc n) x ≡ replicate n x ++ [ x ]
+  unfolding replicate
+  replicate_push zero x = refl
+  replicate_push (suc n) x = ap (λ r. x ∷ r) (replicate_push n x)
+
+  pub length_replicate : (n : ℕ) (x : A) → length (replicate n x) ≡ n
+  unfolding replicate
+  length_replicate zero _ = refl
+  length_replicate (suc n) x = ap suc (length_replicate n x)
+
+mod _ {K V : Type 0} where
+  pub pairs_empty : (n : ℕ) → pairs (make {K = K} {V = V} (replicate n none)) ≡ []
+  unfolding replicate
+  pairs_empty zero = refl
+  pairs_empty (suc n) = pairs_empty n
+
+  pub pairs_one : (n i : ℕ) (entry : Entry K V) → i < n → pairs (make (set (replicate n none) i (some entry))) ≡ entry_pairs entry
+  unfolding replicate
+  pairs_one zero _ _ below = absurd (omega only (below))
+  pairs_one (suc n) zero entry _ = ap (λ r. entry_pairs entry ++ r) (pairs_empty n) ∙ append-nil (entry_pairs entry)
+  pairs_one (suc n) (suc i) entry below = pairs_one n i entry (omega only (below))
+
+  pub pairs_two : (n i j : ℕ) (a b : Entry K V) → i < n → j < n → i ≢ j
+      → (pairs (make (set (set (replicate n none) i (some a)) j (some b))) ≡ entry_pairs a ++ entry_pairs b)
+        ⊎ (pairs (make (set (set (replicate n none) i (some a)) j (some b))) ≡ entry_pairs b ++ entry_pairs a)
+  unfolding replicate
+  pairs_two zero _ _ _ _ below _ _ = absurd (omega only (below))
+  pairs_two (suc n) zero zero _ _ _ _ ne = absurd (ne refl)
+  pairs_two (suc n) zero (suc j) a b _ jb _ = inl (ap (λ r. entry_pairs a ++ r) (pairs_one n j b (omega only (jb))))
+  pairs_two (suc n) (suc i) zero a b ib _ _ = inr (ap (λ r. entry_pairs b ++ r) (pairs_one n i a (omega only (ib))))
+  pairs_two (suc n) (suc i) (suc j) a b ib jb ne =
+      pairs_two n i j a b (omega only (ib)) (omega only (jb)) (λ e. ne (ap suc e))
+
+  pub empty_inv : (eq : K → K → Bool) (hashes : K → ℕ → Type 0) (s p i n : ℕ) → i + n ≡ 32
+      → InNode eq hashes s p i (make {K = K} {V = V} (replicate n none))
+  unfolding replicate
+  empty_inv _ _ _ _ i zero sum = omega only (sum)
+  empty_inv eq hashes s p i (suc n) sum = empty_inv eq hashes s p (suc i) n (omega only (sum))
+
+-- The law in an impl's `exact`, when it computes to one.
+abbrev pub Present : {X : Type 0} → Option X → Type 0
+Present none = ⊥
+Present (some _) = Unit {0}
+
+pub law : {X : Type 0} (e : Option X) → Present e → X
+law none never = absurd never
+law (some it) _ = it
+
+mod _ {K V : Type 0} (hashes : K → ℕ → Type 0) where
+  pub all_set : (h : ℕ) (xs : List (K × V)) (i : ℕ) (q : K × V) → AllHashed hashes h xs → Hashed hashes q.0 h
+      → AllHashed hashes h (set xs i q)
+  all_set _ [] _ _ _ _ = tt
+  all_set h (x ∷ xs) zero q all hq = (hq, all.1)
+  all_set h (x ∷ xs) (suc i) q all hq = (all.0, all_set h xs i q all.1 hq)
+
+  pub all_push : (h : ℕ) (xs : List (K × V)) (q : K × V) → AllHashed hashes h xs → Hashed hashes q.0 h
+      → AllHashed hashes h (xs ++ [ q ])
+  all_push _ [] _ _ hq = (hq, tt)
+  all_push h (x ∷ xs) q all hq = (all.0, all_push h xs q all.1 hq)
+
+  pub all_cut : (h : ℕ) (xs : List (K × V)) (j : ℕ) → AllHashed hashes h xs → AllHashed hashes h (take j xs ++ drop (suc j) xs)
+  all_cut _ [] zero _ = tt
+  all_cut _ [] (suc _) _ = tt
+  all_cut h (x ∷ xs) zero all = all.1
+  all_cut h (x ∷ xs) (suc j) all = (all.0, all_cut h xs j all.1)

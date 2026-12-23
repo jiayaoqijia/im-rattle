@@ -1,0 +1,148 @@
+-- Copyright 2026 The im-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- New nodes, and two pairs whose hashes agree below a level.
+from RattleGenerated.Prelude use ThisTarget, inl, inr
+mod Merging {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.im.crate.needs {𝓁} as needs
+from Rattle.core.specs.Traits.Hash use Hashes
+from Rattle.im.crate.proofs.Building use empty_inv, length_replicate, pairs_one, pairs_two, replicate_push
+from Rattle.im.crate.proofs.Levels use all_bits, bits_to, mask_lt
+from Rattle.im.crate.proofs.Lists use cons_gone
+from Rattle.im.crate.proofs.Trie use node_set
+from Rattle.im.specs use Entry, Hashed, InEntry, InNode, branch, collision, entry_pairs, found, make, mask, pairs, single
+from native.List use length, length-set, replicate, set
+from native.Nat use mod-lt
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub empty_slots-loop-i-preserved : needs.empty_slots-loop-i-preserved-goal
+empty_slots-loop-i-preserved g known =
+    let i = known.loop-i.i in
+    let inv = known.loop-i.invariant in
+    ( known.push.ensures.value ∙ ap (λ l. l ++ [ none ]) inv.0 ∙ sym (replicate_push i none)
+      ∙ ap (λ k. replicate k none) (omega only (known.i.is))
+    , omega only (known.i.is, known.loop-i-test.is) )
+
+-- A hash of a key is below 2 ^ 32.
+pub small : {K : Type 0} (hashes : K → ℕ → Type 0) (key : K) (h : ℕ) → Hashed hashes key h → h < 4294967296
+small _ _ h is = subst (λ x. x < 4294967296) (sym is.2) (mod-lt is.0 (omega))
+
+pub merge_values-merge_values-node-requires : needs.merge_values-merge_values-node-requires-goal
+merge_values-merge_values-node-requires g known =
+    let r = known.requires in
+    let s = known.args.shift in
+    let h1 = known.args.hash1 in
+    let h2 = known.args.hash2 in
+    let same_mask : mask h1 s ≡ mask h2 s =
+        sym known.mask-index1.ensures.value ∙ known.if-index1-index2.is ∙ known.mask-index2.ensures.value in
+    ( known.if-shift-ge32.is
+    , bits_to h1 s (h1 % 2 ^ s) (mask h1 s) refl refl
+      ∙ ap (λ p. p + mask h1 s * 2 ^ s) r.1 ∙ ap (λ j. h2 % 2 ^ s + j * 2 ^ s) same_mask
+      ∙ sym (bits_to h2 s (h2 % 2 ^ s) (mask h2 s) refl refl)
+    , r.2, r.3, r.4 )
+
+-- Each way, the node that merge_values makes, with what it holds and the hashes that it holds them by.
+pub merge_values-returns-clause-placed : needs.merge_values-returns-clause-placed-goal
+merge_values-returns-clause-placed g known =
+    let eq = g.K-PartialEq.eq in
+    let hs = Hashes g.S-BuildHasher.starts g.K-Hash.hash in
+    let r = known.requires in
+    let s = known.args.shift in
+    let h1 = known.args.hash1 in
+    let h2 = known.args.hash2 in
+    let p = h1 % 2 ^ s in
+    let i1 = known.mask-index1.result in
+    let i2 = known.mask-index2.result in
+    let at1 : mask h1 s ≡ 0 + i1 = sym known.mask-index1.ensures.value ∙ omega in
+    let empty : List (Option (Entry g.K.Value g.V.Value)) = replicate 32 none in
+    let base : InNode eq hs s p 0 (make empty) = empty_inv eq hs s p 0 32 (omega) in
+    let len32 : length empty ≡ 32 = length_replicate 32 none in
+    let in1 : i1 < length empty = omega only (len32, mask_lt h1 s, known.mask-index1.ensures.value) in
+    elim known.if-index1-index2.branch [
+      | inl way ↦
+          let e1 = single known.args.key1 known.args.value1 h1 in
+          let e2 = single known.args.key2 known.args.value2 h2 in
+          let one = node_set eq hs s p 0 i1 empty (some e1) base in1 (r.2, refl, at1) in
+          let in2 : i2 < length (set empty i1 (some e1)) =
+              omega only (len32, length-set empty i1 (some e1), mask_lt h2 s, known.mask-index2.ensures.value) in
+          let two = node_set eq hs s p 0 i2 (set empty i1 (some e1)) (some e2) one in2
+              (r.3, sym r.1, sym known.mask-index2.ensures.value ∙ omega) in
+          subst (λ res. InNode eq hs s p 0 (make res)) (sym (way.value-is ∙ way.pair.ensures.value)) two
+      | inr way ↦
+          elim way.if-shift-ge32.branch [
+            | inl w ↦
+                let items = w.borrow-push-then-shift-ge32.new in
+                let data_is : items ≡ (known.args.key1, known.args.value1) ∷ (known.args.key2, known.args.value2) ∷ [] =
+                    w.push-then-shift-ge32.ensures.value
+                    ∙ ap (λ l. l ++ [ (known.args.key2, known.args.value2) ])
+                        (w.push.ensures.value ∙ ap (λ l. l ++ [ (known.args.key1, known.args.value1) ]) w.with_capacity-data.ensures.value) in
+                let same_mask : mask h1 s ≡ mask h2 s =
+                    sym known.mask-index1.ensures.value ∙ way.if-index1-index2.is ∙ known.mask-index2.ensures.value in
+                let h12 : h1 ≡ h2 =
+                    sym (all_bits h1 s w.if-shift-ge32.is (small hs known.args.key1 h1 r.2))
+                    ∙ bits_to h1 s p (mask h1 s) refl refl
+                    ∙ ap (λ q. q + mask h1 s * 2 ^ s) r.1 ∙ ap (λ j. h2 % 2 ^ s + j * 2 ^ s) same_mask
+                    ∙ sym (bits_to h2 s (h2 % 2 ^ s) (mask h2 s) refl refl)
+                    ∙ all_bits h2 s w.if-shift-ge32.is (small hs known.args.key2 h2 r.3) in
+                let here : InEntry eq hs s p (0 + i1)
+                    (collision h1 ((known.args.key1, known.args.value1) ∷ (known.args.key2, known.args.value2) ∷ [])) =
+                    ( w.if-shift-ge32.is
+                    , (r.2, (subst (Hashed hs known.args.key2) (sym h12) r.3, tt))
+                    , refl, at1, omega
+                    , (cons_gone (eq known.args.key1) (known.args.key2, known.args.value2) [] r.4 refl, (refl, tt)) ) in
+                let entry_is = ap (λ c. collision c.0 c.1) w.new.ensures.value ∙ ap (collision h1) data_is in
+                let one = node_set eq hs s p 0 i1 empty (some _) base in1 (subst (InEntry eq hs s p (0 + i1)) (sym entry_is) here) in
+                subst (λ res. InNode eq hs s p 0 (make res)) (sym (way.value-is ∙ w.value-is ∙ w.unit.ensures.value)) one
+            | inr w ↦
+                let node = w.merge_values-node.result in
+                let prefix : h1 % 2 ^ (s + 5) ≡ p + (0 + i1) * 2 ^ s = bits_to h1 s p (0 + i1) refl at1 in
+                let here : InEntry eq hs s p (0 + i1) (branch (make node)) = (w.if-shift-ge32.is, subst (λ c. InNode eq hs (s + 5) c 0 (make node)) prefix w.merge_values-node.ensures.placed) in
+                let one = node_set eq hs s p 0 i1 empty (some _) base in1
+                    (subst (λ n. InEntry eq hs s p (0 + i1) (branch (make n))) (sym w.new-else-shift-ge32.ensures.value) here) in
+                subst (λ res. InNode eq hs s p 0 (make res)) (sym (way.value-is ∙ w.value-is ∙ w.unit-else-shift-ge32.ensures.value)) one
+          ]
+    ]
+
+pub merge_values-returns-clause-shape : needs.merge_values-returns-clause-shape-goal
+merge_values-returns-clause-shape g known =
+    let s = known.args.shift in
+    let h1 = known.args.hash1 in
+    let h2 = known.args.hash2 in
+    let i1 = known.mask-index1.result in
+    let i2 = known.mask-index2.result in
+    let kv1 : g.K.Value × g.V.Value = (known.args.key1, known.args.value1) in
+    let kv2 : g.K.Value × g.V.Value = (known.args.key2, known.args.value2) in
+    let empty : List (Option (Entry g.K.Value g.V.Value)) = replicate 32 none in
+    let in1 : i1 < 32 = omega only (mask_lt h1 s, known.mask-index1.ensures.value) in
+    let in2 : i2 < 32 = omega only (mask_lt h2 s, known.mask-index2.ensures.value) in
+    elim known.if-index1-index2.branch [
+      | inl way ↦
+          let chain = way.value-is ∙ way.pair.ensures.value in
+          elim (pairs_two 32 i1 i2 (single known.args.key1 known.args.value1 h1) (single known.args.key2 known.args.value2 h2)
+              in1 in2 way.if-index1-index2.is) [
+            | inl one ↦ inl (ap (λ res. pairs (make res)) chain ∙ one)
+            | inr two ↦ inr (ap (λ res. pairs (make res)) chain ∙ two)
+          ]
+      | inr way ↦
+          elim way.if-shift-ge32.branch [
+            | inl w ↦
+                let chain = way.value-is ∙ w.value-is ∙ w.unit.ensures.value in
+                let data_is : w.borrow-push-then-shift-ge32.new ≡ kv1 ∷ kv2 ∷ [] =
+                    w.push-then-shift-ge32.ensures.value
+                    ∙ ap (λ l. l ++ [ kv2 ]) (w.push.ensures.value ∙ ap (λ l. l ++ [ kv1 ]) w.with_capacity-data.ensures.value) in
+                inl (ap (λ res. pairs (make res)) chain ∙ pairs_one 32 i1 _ in1
+                  ∙ ap (λ c. entry_pairs (collision c.0 c.1)) w.new.ensures.value ∙ data_is)
+            | inr w ↦
+                let chain = way.value-is ∙ w.value-is ∙ w.unit-else-shift-ge32.ensures.value in
+                let inner = ap (λ res. pairs (make res)) chain ∙ pairs_one 32 i1 _ in1
+                    ∙ ap (λ n. pairs (make n)) w.new-else-shift-ge32.ensures.value in
+                elim w.merge_values-node.ensures.shape [
+                  | inl one ↦ inl (inner ∙ one)
+                  | inr two ↦ inr (inner ∙ two)
+                ]
+          ]
+    ]

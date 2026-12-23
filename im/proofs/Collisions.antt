@@ -1,0 +1,233 @@
+-- Copyright 2026 The im-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The pairs of one hash: looking up, putting and taking out a key.
+from RattleGenerated.Prelude use Bool, ThisTarget, false, inl, inr, true
+mod Collisions {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+use Rattle.im.crate.needs {𝓁} as needs
+from Rattle.im.crate.proofs.Lists use
+    apart_cut, apart_push, apart_set, puts_push, puts_set, removes_cut, removes_none, seen_here, seen_step, some_inj,
+    step_gone, step_hit, unique, whole
+from Rattle.core.specs.Traits.Hash use Hashes
+from Rattle.im.crate.proofs.Building use all_cut, all_push, all_set
+from Rattle.im.specs use AllHashed, Apart, Puts, Removes, Seen, found, value_of
+from native.List use drop, get_elem?, length, set, take
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Looking up
+
+pub collision_get-loop-i-preserved : needs.collision_get-loop-i-preserved-goal
+collision_get-loop-i-preserved g known =
+    let xs = known.args.data.now in
+    let at = sym (ap (λ l. get_elem? l known.loop-i.i) known.deref.ensures.value) ∙ known.element-value.is in
+    let miss = sym known.eq.ensures.value ∙ known.if-eq.is in
+    let inv = known.loop-i.invariant in
+    ( omega only (known.i.is, known.loop-i-test.is, known.len.ensures.value)
+    , ap (λ n. found (g.K-PartialEq.eq known.args.key.now) (take n xs)) known.i.is
+      ∙ step_gone _ xs known.loop-i.i _ at inv.1 miss )
+
+pub collision_get-returns-then-eq : needs.collision_get-returns-then-eq-goal
+collision_get-returns-then-eq g known =
+    let xs = known.args.data.now in
+    let at = sym (ap (λ l. get_elem? l known.loop-i.i) known.deref.ensures.value) ∙ known.element-value.is in
+    let at2 = sym (ap (λ l. get_elem? l known.loop-i.i) known.deref-then-eq.ensures.value) ∙ known.element-value-2.is in
+    let same = some_inj (sym at ∙ at2) in
+    let hit = subst (λ e. g.K-PartialEq.eq known.args.key.now e.0 ≡ _) same (sym known.eq.ensures.value ∙ known.if-eq.is) in
+    sym (ap value_of (step_hit _ xs known.loop-i.i _ at2 known.loop-i.invariant.1 hit))
+
+pub collision_get-returns : needs.collision_get-returns-goal
+collision_get-returns g known =
+    let xs = known.args.data.now in
+    let le : length xs ≤ known.loop-i.i = omega only (known.loop-i-test.is, known.len.ensures.value) in
+    sym (ap value_of (sym (ap (found _) (whole xs known.loop-i.i le)) ∙ known.loop-i.invariant.1))
+
+-- ---- Putting
+
+pub collision_insert-loop-i-preserved : needs.collision_insert-loop-i-preserved-goal
+collision_insert-loop-i-preserved g known =
+    let xs = known.args.data.old in
+    let at = sym (ap (λ l. get_elem? l known.loop-i.i) known.deref.ensures.value) ∙ known.element-value.is in
+    let miss = sym known.eq.ensures.value ∙ known.if-eq.is in
+    let inv = known.loop-i.invariant in
+    ( refl
+    , omega only (known.i.is, known.loop-i-test.is, known.len.ensures.value)
+    , ap (λ n. found (g.K-PartialEq.eq known.args.key) (take n xs)) known.i.is
+      ∙ step_gone _ xs known.loop-i.i _ at inv.2 miss )
+
+pub collision_insert-returns-then-eq : needs.collision_insert-returns-then-eq-goal
+collision_insert-returns-then-eq g known =
+    let xs = known.args.data.old in
+    let at = sym (ap (λ l. get_elem? l known.loop-i.i) known.deref.ensures.value) ∙ known.element-value.is in
+    let at2 = sym (ap (λ l. get_elem? l known.loop-i.i) known.deref_mut.ensures.before) ∙ known.element-value-2.is in
+    let same = some_inj (sym at ∙ at2) in
+    let hit = subst (λ e. g.K-PartialEq.eq known.args.key e.0 ≡ _) same (sym known.eq.ensures.value ∙ known.if-eq.is) in
+    ap some known.replace.ensures.value ∙ sym (step_hit _ xs known.loop-i.i _ at2 known.loop-i.invariant.2 hit)
+
+pub collision_insert-returns-then-eq-clause-after : needs.collision_insert-returns-then-eq-clause-after-goal
+collision_insert-returns-then-eq-clause-after g known =
+    let xs = known.args.data.old in
+    let at = sym (ap (λ l. get_elem? l known.loop-i.i) known.deref.ensures.value) ∙ known.element-value.is in
+    let at2 = sym (ap (λ l. get_elem? l known.loop-i.i) known.deref_mut.ensures.before) ∙ known.element-value-2.is in
+    let same = some_inj (sym at ∙ at2) in
+    let hit = subst (λ e. g.K-PartialEq.eq known.args.key e.0 ≡ _) same (sym known.eq.ensures.value ∙ known.if-eq.is) in
+    let new_is : known.args.data.new ≡ set xs known.loop-i.i (known.args.key, known.args.value) =
+        sym known.deref_mut.ensures.after ∙ known.end-value
+        ∙ ap (λ l. set l known.loop-i.i known.borrow-replace.new) known.deref_mut.ensures.before
+        ∙ ap (set xs known.loop-i.i) known.replace.ensures.unnamed-2 in
+    subst (Puts g.K-PartialEq.eq known.args.key known.args.value xs) (sym new_is)
+      (puts_set g.K-PartialEq.eq g.K-Eq.laws xs known.loop-i.i _ known.args.key known.args.value known.requires at2 hit)
+
+pub collision_insert-returns-then-eq-clause-apart : needs.collision_insert-returns-then-eq-clause-apart-goal
+collision_insert-returns-then-eq-clause-apart g known =
+    let xs = known.args.data.old in
+    let at = sym (ap (λ l. get_elem? l known.loop-i.i) known.deref.ensures.value) ∙ known.element-value.is in
+    let at2 = sym (ap (λ l. get_elem? l known.loop-i.i) known.deref_mut.ensures.before) ∙ known.element-value-2.is in
+    let same = some_inj (sym at ∙ at2) in
+    let hit = subst (λ e. g.K-PartialEq.eq known.args.key e.0 ≡ _) same (sym known.eq.ensures.value ∙ known.if-eq.is) in
+    let new_is : known.args.data.new ≡ set xs known.loop-i.i (known.args.key, known.args.value) =
+        sym known.deref_mut.ensures.after ∙ known.end-value
+        ∙ ap (λ l. set l known.loop-i.i known.borrow-replace.new) known.deref_mut.ensures.before
+        ∙ ap (set xs known.loop-i.i) known.replace.ensures.unnamed-2 in
+    subst (Apart g.K-PartialEq.eq) (sym new_is)
+      (apart_set g.K-PartialEq.eq g.K-Eq.laws xs known.loop-i.i _ (known.args.key, known.args.value) known.requires at2 hit)
+
+pub collision_insert-returns : needs.collision_insert-returns-goal
+collision_insert-returns g known =
+    let xs = known.args.data.old in
+    let le : length xs ≤ known.loop-i.i = omega only (known.loop-i-test.is, known.len.ensures.value) in
+    let gone : found (g.K-PartialEq.eq known.args.key) xs ≡ none =
+        sym (ap (found _) (whole xs known.loop-i.i le)) ∙ known.loop-i.invariant.2 in
+    sym gone
+
+pub collision_insert-returns-clause-after : needs.collision_insert-returns-clause-after-goal
+collision_insert-returns-clause-after g known =
+    let xs = known.args.data.old in
+    let le : length xs ≤ known.loop-i.i = omega only (known.loop-i-test.is, known.len.ensures.value) in
+    let gone : found (g.K-PartialEq.eq known.args.key) xs ≡ none =
+        sym (ap (found _) (whole xs known.loop-i.i le)) ∙ known.loop-i.invariant.2 in
+    subst (Puts g.K-PartialEq.eq known.args.key known.args.value xs) (sym known.push.ensures.value)
+      (puts_push g.K-PartialEq.eq g.K-Eq.laws xs known.args.key known.args.value gone)
+
+pub collision_insert-returns-clause-apart : needs.collision_insert-returns-clause-apart-goal
+collision_insert-returns-clause-apart g known =
+    let xs = known.args.data.old in
+    let le : length xs ≤ known.loop-i.i = omega only (known.loop-i-test.is, known.len.ensures.value) in
+    let gone : found (g.K-PartialEq.eq known.args.key) xs ≡ none =
+        sym (ap (found _) (whole xs known.loop-i.i le)) ∙ known.loop-i.invariant.2 in
+    subst (Apart g.K-PartialEq.eq) (sym known.push.ensures.value)
+      (apart_push g.K-PartialEq.eq g.K-Eq.laws xs (known.args.key, known.args.value) known.requires gone)
+
+pub collision_insert-returns-clause-hashed : needs.collision_insert-returns-clause-hashed-goal
+collision_insert-returns-clause-hashed g known h all hk =
+    let hs = Hashes g.S-BuildHasher.starts g.K-Hash.hash in
+    subst (AllHashed hs h) (sym known.push.ensures.value)
+      (all_push hs h known.args.data.old (known.args.key, known.args.value) all hk)
+
+pub collision_insert-returns-then-eq-clause-hashed : needs.collision_insert-returns-then-eq-clause-hashed-goal
+collision_insert-returns-then-eq-clause-hashed g known h all hk =
+    let hs = Hashes g.S-BuildHasher.starts g.K-Hash.hash in
+    let xs = known.args.data.old in
+    let new_is : known.args.data.new ≡ set xs known.loop-i.i (known.args.key, known.args.value) =
+        sym known.deref_mut.ensures.after ∙ known.end-value
+        ∙ ap (λ l. set l known.loop-i.i known.borrow-replace.new) known.deref_mut.ensures.before
+        ∙ ap (set xs known.loop-i.i) known.replace.ensures.unnamed-2 in
+    subst (AllHashed hs h) (sym new_is) (all_set hs h xs known.loop-i.i (known.args.key, known.args.value) all hk)
+
+-- ---- Taking out
+
+pub collision_remove-loop-i-preserved : needs.collision_remove-loop-i-preserved-goal
+collision_remove-loop-i-preserved g known =
+    let xs = known.args.data.old in
+    let i = known.loop-i.i in
+    let t = g.K-PartialEq.eq known.args.key.now in
+    let at = sym (ap (λ l. get_elem? l i) known.deref.ensures.value) ∙ known.element-value.is in
+    let seen : Seen t (take (i + 1) xs) known.if-eq.at =
+        elim known.if-eq.branch [
+          | inl way ↦
+              subst (Seen t (take (i + 1) xs)) (sym way.at-is)
+                (seen_here t xs i _ at (sym known.eq.ensures.value ∙ way.if-eq.is))
+          | inr way ↦
+              subst (Seen t (take (i + 1) xs)) (sym way.at-is)
+                (seen_step t xs i _ known.loop-i.at at (sym known.eq.ensures.value ∙ way.if-eq.is)
+                  known.loop-i.invariant.2)
+        ] in
+    ( refl
+    , omega only (known.i.is, known.loop-i-test.is, known.len.ensures.value)
+    , subst (λ n. Seen t (take n xs) known.if-eq.at) (sym known.i.is) seen )
+
+-- At the end of the loop: the pair of the key, if there is one.
+mod _ {K V : Type 0} (eq : K → K → Bool) (key : K) (xs : List (K × V)) (n : ℕ) (le : length xs ≤ n) where
+  seen_at : (a : ℕ) → Seen (eq key) (take n xs) (some a) → (p : K × V) × (get_elem? xs a ≡ some p) × (eq key p.0 ≡ true)
+  seen_at a seen =
+      let all = subst (λ l. Seen (eq key) l (some a)) (whole xs n le) seen in
+      (all.1, all.2, all.3)
+
+  seen_none : Seen (eq key) (take n xs) none → found (eq key) xs ≡ none
+  seen_none gone = sym (ap (found (eq key)) (whole xs n le)) ∙ gone
+
+pub collision_remove-returns : needs.collision_remove-returns-goal
+collision_remove-returns g known =
+    let xs = known.args.data.old in
+    let eq = g.K-PartialEq.eq in
+    let key = known.args.key.now in
+    let le : length xs ≤ known.loop-i.i = omega only (known.loop-i-test.is, known.len.ensures.value) in
+    let seen = known.loop-i.invariant.2 in
+    elim known.match-at.branch [
+      | inl way ↦
+          let there = seen_at eq key xs known.loop-i.i le way.in-Some.field-0
+              (subst (Seen (eq key) (take known.loop-i.i xs)) way.in-Some.is seen) in
+          let same = some_inj (sym way.remove.ensures.value ∙ there.1) in
+          way.value-is ∙ ap some same
+          ∙ sym (unique eq g.K-Eq.laws xs way.in-Some.field-0 there.0 key known.requires there.1 there.2)
+      | inr way ↦
+          way.value-is
+          ∙ sym (seen_none eq key xs known.loop-i.i le (subst (Seen (eq key) (take known.loop-i.i xs)) way.in-None.is seen))
+    ]
+
+pub collision_remove-returns-clause-after : needs.collision_remove-returns-clause-after-goal
+collision_remove-returns-clause-after g known =
+    let xs = known.args.data.old in
+    let eq = g.K-PartialEq.eq in
+    let key = known.args.key.now in
+    let le : length xs ≤ known.loop-i.i = omega only (known.loop-i-test.is, known.len.ensures.value) in
+    let seen = known.loop-i.invariant.2 in
+    elim known.match-at.branch [
+      | inl way ↦
+          let j = way.in-Some.field-0 in
+          let there = seen_at eq key xs known.loop-i.i le j (subst (Seen (eq key) (take known.loop-i.i xs)) way.in-Some.is seen) in
+          let new_is : known.args.data.new ≡ take j xs ++ drop (suc j) xs =
+              way.remove.ensures.rest ∙ ap (λ m. take j xs ++ drop m xs) (let one : ◌≡◌ {A = ℕ} (j + 1) (suc j) = omega in one) in
+          subst (Removes eq (eq key) xs) (sym new_is) (removes_cut eq g.K-Eq.laws xs j there.0 key known.requires there.1 there.2)
+      | inr way ↦
+          let gone = seen_none eq key xs known.loop-i.i le (subst (Seen (eq key) (take known.loop-i.i xs)) way.in-None.is seen) in
+          subst (Removes eq (eq key) xs) (sym way.end-data) (removes_none eq g.K-Eq.laws xs key gone)
+    ]
+
+pub collision_remove-returns-clause-hashed : needs.collision_remove-returns-clause-hashed-goal
+collision_remove-returns-clause-hashed g known h all =
+    let xs = known.args.data.old in
+    let hs = Hashes g.S-BuildHasher.starts g.K-Hash.hash in
+    elim known.match-at.branch [
+      | inl way ↦
+          let j = way.in-Some.field-0 in
+          let new_is : known.args.data.new ≡ take j xs ++ drop (suc j) xs =
+              way.remove.ensures.rest ∙ ap (λ m. take j xs ++ drop m xs) (let one : ◌≡◌ {A = ℕ} (j + 1) (suc j) = omega in one) in
+          subst (AllHashed hs h) (sym new_is) (all_cut hs h xs j all)
+      | inr way ↦ subst (AllHashed hs h) (sym way.end-data) all
+    ]
+
+pub collision_remove-returns-clause-apart : needs.collision_remove-returns-clause-apart-goal
+collision_remove-returns-clause-apart g known =
+    let xs = known.args.data.old in
+    elim known.match-at.branch [
+      | inl way ↦
+          let j = way.in-Some.field-0 in
+          let new_is : known.args.data.new ≡ take j xs ++ drop (suc j) xs =
+              way.remove.ensures.rest ∙ ap (λ m. take j xs ++ drop m xs) (let one : ◌≡◌ {A = ℕ} (j + 1) (suc j) = omega in one) in
+          subst (Apart g.K-PartialEq.eq) (sym new_is) (apart_cut g.K-PartialEq.eq g.K-Eq.laws xs j known.requires)
+      | inr way ↦ subst (Apart g.K-PartialEq.eq) (sym way.end-data) known.requires
+    ]

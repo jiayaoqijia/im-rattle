@@ -1,0 +1,96 @@
+-- Copyright 2026 The im-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Taking the one pair out of a node that has just it.
+from RattleGenerated.Prelude use Bool, ThisTarget, false, inl, inr, true
+mod Taking {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+use Rattle.im.crate.needs {𝓁} as needs
+from Rattle.im.crate.proofs.Lists use some_inj, true_false
+from Rattle.im.crate.proofs.Lone use at_make, lone_pairs, occ1, occupied_step
+from Rattle.im.crate.proofs.Putting use option_cases
+from Rattle.im.specs use FirstAt, Lone, make, occupied, single
+from native.List use get_elem?, length, take, take_of_length-le
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub take_lone-loop-i-preserved : needs.take_lone-loop-i-preserved-goal
+take_lone-loop-i-preserved g known =
+    let xs = known.args.node.old in
+    let i = known.loop-i.i in
+    let inv = known.loop-i.invariant in
+    let v = known.element-value.value in
+    let at : get_elem? xs i ≡ some v = sym (ap (λ l. get_elem? l i) known.deref.ensures.value) ∙ known.element-value.is in
+    let step = occupied_step xs i v at in
+    let ni : known.i.result ≡ suc i = known.i.is ∙ omega in
+    let inb : i < length xs = omega only (known.loop-i-test.is, known.len.ensures.value) in
+    let tq : occupied (take known.i.result xs) ≡ occupied (take (suc i) xs) = ap (λ n. occupied (take n xs)) ni in
+    elim known.if-is_some.branch [
+      | inl way ↦
+          elim (option_cases v) [
+            | inl none_is ↦
+                absurd (true_false (sym way.if-is_some.is ∙ known.is_some.ensures.value
+                  ∙ ap (λ o. elim o [ some _ ↦ true | none ↦ false ]) none_is))
+            | inr hit ↦
+                let at_e : get_elem? xs i ≡ some (some hit.0) = at ∙ ap some hit.1 in
+                let occ : occupied (take (suc i) xs) ≡ occupied (take i xs) + 1 = step ∙ ap (λ o. occupied (take i xs) + occ1 o) hit.1 in
+                let cnt : known.if-is_some.count ≡ known.loop-i.count + 1 = way.count-is ∙ way.count.is in
+                elim way.if-count-eq0.branch [
+                  | inl w ↦
+                      let fst : known.if-is_some.first ≡ i = way.first-is ∙ w.first-is in
+                      ( inv.0, omega only (ni, inb), omega only (cnt, inv.2, occ, tq), omega only (cnt, ni, w.if-count-eq0.is)
+                      , inr ( omega only (fst, ni), hit.0, ap (get_elem? xs) fst ∙ at_e
+                            , ap (λ f. occupied (take f xs)) fst ∙ sym inv.2 ∙ w.if-count-eq0.is ) )
+                  | inr w ↦
+                      let fst : known.if-is_some.first ≡ known.loop-i.first = way.first-is ∙ w.first-is in
+                      ( inv.0, omega only (ni, inb), omega only (cnt, inv.2, occ, tq), omega only (cnt, ni, inv.3)
+                      , elim inv.4 [
+                          | inl z ↦ absurd (w.if-count-eq0.is z)
+                          | inr r ↦ inr (omega only (r.0, fst, ni), r.1, ap (get_elem? xs) fst ∙ r.2, ap (λ f. occupied (take f xs)) fst ∙ r.3)
+                        ] )
+                ]
+          ]
+      | inr way ↦
+          let none_is : v ≡ none =
+              elim (option_cases v) [
+                | inl it ↦ it
+                | inr hit ↦
+                    absurd (true_false (sym (known.is_some.ensures.value ∙ ap (λ o. elim o [ some _ ↦ true | none ↦ false ]) hit.1)
+                      ∙ way.if-is_some.is))
+              ] in
+          let occ : occupied (take (suc i) xs) ≡ occupied (take i xs) = step ∙ ap (λ o. occupied (take i xs) + occ1 o) none_is ∙ omega in
+          let cnt : known.if-is_some.count ≡ known.loop-i.count = way.count-is in
+          let fst : known.if-is_some.first ≡ known.loop-i.first = way.first-is in
+          ( inv.0, omega only (ni, inb), omega only (cnt, inv.2, occ, tq), omega only (cnt, ni, inv.3)
+          , elim inv.4 [
+              | inl z ↦ inl (cnt ∙ z)
+              | inr r ↦ inr (omega only (r.0, fst, ni), r.1, ap (get_elem? xs) fst ∙ r.2, ap (λ f. occupied (take f xs)) fst ∙ r.3)
+            ] )
+    ]
+
+pub take_lone-returns : needs.take_lone-returns-goal
+take_lone-returns g known =
+    let xs = known.args.node.old in
+    let inv = known.loop-i.invariant in
+    elim known.if-count-eq1.branch [
+      | inl way ↦
+          let first = known.loop-i.first in
+          let le : length xs ≤ known.loop-i.i = omega only (known.loop-i-test.is, known.len.ensures.value) in
+          let all : occupied xs ≡ 1 = ap occupied (sym (take_of_length-le xs le)) ∙ sym inv.2 ∙ way.if-count-eq1.is in
+          let at1 : get_elem? xs first ≡ some way.element-value.value =
+              sym (ap (λ l. get_elem? l first) way.deref-then-count-eq1.ensures.value) ∙ way.element-value.is in
+          let at2 : get_elem? xs first ≡ some way.element-value-2.value =
+              sym (ap (λ l. get_elem? l first) way.deref_mut.ensures.before) ∙ way.element-value-2.is in
+          let k = way.in-Single.field-0 in
+          let val = way.in-Single.field-1 in
+          let h = way.in-Single.field-2 in
+          let is_single = way.in-Some.is ∙ ap some way.in-Single.is in
+          let at_s : get_elem? xs first ≡ some (some (single k val h)) = at1 ∙ ap some is_single in
+          let res = way.value-is ∙ way.replace.ensures.value ∙ some_inj (sym at2 ∙ at1) ∙ is_single in
+          subst (λ r. elim r [ some entry ↦ Lone (make xs) entry | none ↦ make known.args.node.new ≡ make xs ]) (sym res)
+            (k, val, h, first, refl, lone_pairs xs first (single k val h) all at_s, at_make xs first ∙ at_s)
+      | inr way ↦
+          subst (λ r. elim r [ some entry ↦ Lone (make xs) entry | none ↦ make known.args.node.new ≡ make xs ]) (sym way.value-is)
+            (ap make way.end-node)
+    ]

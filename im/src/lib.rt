@@ -1,0 +1,536 @@
+// Copyright 2026 The im-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! A persistent hash map, as in the Rust crate im: a hash array mapped trie whose nodes are shared by `Rc`, so that a
+//! clone is cheap and a change copies only the path to the key.
+
+#![targets("x86_64-linux")]
+#![total]
+
+use std::clone::ExactClone;
+use std::hash::{BuildHasher, FoldState, Hash, hash_with};
+use std::marker::Model;
+use std::mem;
+use std::rc::Rc;
+
+ghost { from native.List use replicate, set };
+
+/// A `BuildHasher` whose hashers give a key the same number each time.
+///
+/// Nothing else is asked of it. With a bad one, a map is as correct, and slower.
+pub trait SteadyHasher: BuildHasher {
+    ghost is_steady: { specs.hash.IsFixed Self-BuildHasher.starts };
+}
+
+/// The fast hasher of Rattle's library. Its seed is fixed, so whoever picks the keys can make them collide.
+impl SteadyHasher for FoldState {}
+
+/// What a slot of a node holds: one pair with the 32 bits of its key's hash, the pairs whose keys have the same 32
+/// bits, or a node one level down.
+#[derive(Drop)]
+enum Entry<K, V> {
+    Single(K, V, u32),
+    Collision(Rc<CollisionNode<K, V>>),
+    Branch(Rc<Vec<Option<Entry<K, V>>>>),
+}
+
+impl<K, V> Model for Entry<K, V> {
+    ghost Value = { specs.Entry K V };
+    ghost Single = { λ k v hash. specs.single k v hash };
+    ghost Collision = { λ node. specs.collision node.0 node.1 };
+    ghost Branch = { λ slots. specs.branch (specs.make slots) };
+}
+
+/// The pairs whose keys have the same hash.
+#[derive(Drop)]
+struct CollisionNode<K, V> {
+    hash: u32,
+    data: Vec<(K, V)>,
+}
+
+impl<K, V> Model for CollisionNode<K, V> {
+    ghost Value = { ℕ × List (K × V) };
+    ghost CollisionNode = { λ hash «data». (hash, «data») };
+}
+
+// A clone of an entry shares its node, and a clone of a node copies its slots, so either equals its original when the
+// keys' and values' clones do. That is what `Rc::make_mut` needs to keep the map the same while it copies a path.
+impl<K: Clone + ExactClone, V: Clone + ExactClone> Clone for Entry<K, V> {
+    ghost is_clone = { specs.clone.Equal };
+    ghost exact = { specs.clone.always };
+
+    fn clone(&self) -> Self {
+        match self {
+            Entry::Single(key, value, hash) => Entry::Single(key.clone(), value.clone(), *hash),
+            Entry::Collision(node) => Entry::Collision(Rc::clone(node)),
+            Entry::Branch(node) => Entry::Branch(Rc::clone(node)),
+        }
+    }
+}
+
+impl<K: Clone + ExactClone, V: Clone + ExactClone> Clone for CollisionNode<K, V> {
+    ghost is_clone = { specs.clone.Equal };
+    ghost exact = { specs.clone.always };
+
+    fn clone(&self) -> Self {
+        CollisionNode { hash: self.hash, data: self.data.clone() }
+    }
+}
+
+/// A node is 32 slots, one for each value of five bits of the hash, as the crate's sparse chunk has.
+type Node<K, V> = Vec<Option<Entry<K, V>>>;
+
+/// The five bits of the hash that pick a slot at this level.
+fn mask(hash: u32, shift: u32) -> usize
+    requires { shift < 32 }
+    ensures { result ≡ specs.mask hash shift }
+{
+    ((hash >> shift) % 32) as usize
+}
+
+/// 32 empty slots.
+fn empty_slots<K, V>() -> Vec<Option<Entry<K, V>>>
+    ensures { result ≡ replicate 32 None }
+{
+    let mut slots = Vec::with_capacity(32);
+    let mut i: usize = 0;
+    while i < 32 {
+        slots.push(None);
+        i += 1;
+    }
+    slots
+}
+
+/// A node with one entry.
+fn unit<K: Drop, V: Drop>(index: usize, entry: Entry<K, V>) -> Node<K, V>
+    requires { index < 32 }
+    ensures { result ≡ set (replicate 32 None) index (Some entry) }
+{
+    let mut slots = empty_slots();
+    slots[index] = Some(entry);
+    slots
+}
+
+/// A node with two entries, in two slots.
+fn pair<K: Drop, V: Drop>(index1: usize, entry1: Entry<K, V>, index2: usize, entry2: Entry<K, V>) -> Node<K, V>
+    requires { (index1 < 32) × (index2 < 32) }
+    ensures { result ≡ set (set (replicate 32 None) index1 (Some entry1)) index2 (Some entry2) }
+{
+    let mut slots = empty_slots();
+    slots[index1] = Some(entry1);
+    slots[index2] = Some(entry2);
+    slots
+}
+
+/// The value of the key among the pairs of one hash.
+fn collision_get<'a, K: Hash, V>(data: &'a Vec<(K, V)>, key: &K) -> Option<&'a V>
+    ensures { elim result [ Some value ↦ Some value.now | None ↦ None ] ≡ specs.lookup (K-PartialEq.eq key.now) data.now }
+{
+    let mut i = 0;
+    while i < data.len() {
+        if *key == data[i].0 {
+            return Some(&data[i].1);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Puts the pair among the pairs of one hash, in the place of the pair with an equal key, or at the end.
+fn collision_insert<K: Hash, V, S: SteadyHasher>(data: &mut Vec<(K, V)>, key: K, value: V) -> Option<(K, V)>
+    requires { specs.Apart K-PartialEq.eq data.old }
+    ensures { result ≡ specs.found (K-PartialEq.eq key) data.old }
+    ensures after { specs.Puts K-PartialEq.eq key value data.old data.new }
+    ensures apart { specs.Apart K-PartialEq.eq data.new }
+    ensures hashed {
+        (h : ℕ) → specs.AllHashed (specs.hash.Hashes S-BuildHasher.starts K-Hash.hash) h data.old
+        → specs.Hashed (specs.hash.Hashes S-BuildHasher.starts K-Hash.hash) key h
+        → specs.AllHashed (specs.hash.Hashes S-BuildHasher.starts K-Hash.hash) h data.new
+    }
+{
+    let mut i = 0;
+    while i < data.len() {
+        if key == data[i].0 {
+            return Some(mem::replace(&mut data[i], (key, value)));
+        }
+        i += 1;
+    }
+    data.push((key, value));
+    None
+}
+
+/// Takes out the pair of the key from the pairs of one hash.
+fn collision_remove<K: Hash, V, S: SteadyHasher>(data: &mut Vec<(K, V)>, key: &K) -> Option<(K, V)>
+    requires { specs.Apart K-PartialEq.eq data.old }
+    ensures { result ≡ specs.found (K-PartialEq.eq key.now) data.old }
+    ensures after { specs.Removes K-PartialEq.eq (K-PartialEq.eq key.now) data.old data.new }
+    ensures apart { specs.Apart K-PartialEq.eq data.new }
+    ensures hashed {
+        (h : ℕ) → specs.AllHashed (specs.hash.Hashes S-BuildHasher.starts K-Hash.hash) h data.old
+        → specs.AllHashed (specs.hash.Hashes S-BuildHasher.starts K-Hash.hash) h data.new
+    }
+{
+    let mut at = None;
+    let mut i = 0;
+    while i < data.len() {
+        if *key == data[i].0 {
+            at = Some(i);
+        }
+        i += 1;
+    }
+    match at {
+        Some(index) => Some(data.remove(index)),
+        None => None,
+    }
+}
+
+/// The value of the key in a node at this level, if it is there.
+fn node_get<'a, K: Hash, V, S: SteadyHasher>(node: &'a Node<K, V>, hash: u32, shift: u32, key: &K) -> Option<&'a V>
+    requires {
+        specs.InNode K-PartialEq.eq (specs.hash.Hashes S-BuildHasher.starts K-Hash.hash) shift (hash % 2 ^ shift) 0 (specs.make node.now)
+        × specs.Hashed (specs.hash.Hashes S-BuildHasher.starts K-Hash.hash) key.now hash × (shift < 32)
+    }
+    ensures {
+        elim result [ Some value ↦ Some value.now | None ↦ None ]
+        ≡ specs.lookup (K-PartialEq.eq key.now) (specs.pairs (specs.make node.now))
+    }
+{
+    let index = mask(hash, shift);
+    match &node[index] {
+        None => None,
+        Some(Entry::Single(k, v, _)) => {
+            if *key == *k {
+                Some(v)
+            } else {
+                None
+            }
+        }
+        Some(Entry::Collision(coll)) => collision_get(&coll.data, key),
+        Some(Entry::Branch(child)) => node_get::<K, V, S>(child, hash, shift + 5, key),
+    }
+}
+
+/// A node at this level for two pairs whose hashes agree below it.
+fn merge_values<K: Hash + Drop, V: Drop, S: SteadyHasher>(key1: K, value1: V, hash1: u32, key2: K, value2: V, hash2: u32, shift: u32)
+    -> Node<K, V>
+    requires {
+        (shift < 32) × (hash1 % 2 ^ shift ≡ hash2 % 2 ^ shift)
+        × specs.Hashed (specs.hash.Hashes S-BuildHasher.starts K-Hash.hash) key1 hash1
+        × specs.Hashed (specs.hash.Hashes S-BuildHasher.starts K-Hash.hash) key2 hash2
+        × (K-PartialEq.eq key1 key2 ≡ false)
+    }
+    ensures shape { (specs.pairs (specs.make result) ≡ [ (key1, value1), (key2, value2) ]) ⊎ (specs.pairs (specs.make result) ≡ [ (key2, value2), (key1, value1) ]) }
+    ensures placed { specs.InNode K-PartialEq.eq (specs.hash.Hashes S-BuildHasher.starts K-Hash.hash) shift (hash1 % 2 ^ shift) 0 (specs.make result) }
+{
+    let index1 = mask(hash1, shift);
+    let index2 = mask(hash2, shift);
+    if index1 != index2 {
+        // Both pairs fit on this level.
+        pair(index1, Entry::Single(key1, value1, hash1), index2, Entry::Single(key2, value2, hash2))
+    } else if shift + 5 >= 32 {
+        // At the bottom, the two hashes are the same.
+        let mut data = Vec::with_capacity(2);
+        data.push((key1, value1));
+        data.push((key2, value2));
+        unit(index1, Entry::Collision(Rc::new(CollisionNode { hash: hash1, data })))
+    } else {
+        // Pass the pairs down a level.
+        let node = merge_values::<K, V, S>(key1, value1, hash1, key2, value2, hash2, shift + 5);
+        unit(index1, Entry::Branch(Rc::new(node)))
+    }
+}
+
+/// Puts the pair into a node at this level, copying the nodes on the way that others share.
+fn node_insert<K: Hash + Clone + ExactClone + Drop, V: Clone + ExactClone + Drop, S: SteadyHasher>(
+    node: &mut Node<K, V>,
+    hash: u32,
+    shift: u32,
+    key: K,
+    value: V,
+) -> Option<(K, V)>
+    requires {
+        specs.InNode K-PartialEq.eq (specs.hash.Hashes S-BuildHasher.starts K-Hash.hash) shift (hash % 2 ^ shift) 0 (specs.make node.old)
+        × specs.Hashed (specs.hash.Hashes S-BuildHasher.starts K-Hash.hash) key hash × (shift < 32)
+    }
+    ensures { result ≡ specs.found (K-PartialEq.eq key) (specs.pairs (specs.make node.old)) }
+    ensures after { specs.Puts K-PartialEq.eq key value (specs.pairs (specs.make node.old)) (specs.pairs (specs.make node.new)) }
+    ensures placed { specs.InNode K-PartialEq.eq (specs.hash.Hashes S-BuildHasher.starts K-Hash.hash) shift (hash % 2 ^ shift) 0 (specs.make node.new) }
+{
+    let index = mask(hash, shift);
+    let old = mem::replace(&mut node[index], None);
+    match old {
+        None => {
+            node[index] = Some(Entry::Single(key, value, hash));
+            None
+        }
+        Some(Entry::Single(current, current_value, current_hash)) => {
+            if current == key {
+                // The same key: the new pair takes its place.
+                node[index] = Some(Entry::Single(key, value, hash));
+                Some((current, current_value))
+            } else if shift + 5 >= 32 {
+                // At the lowest level, the two keys have the same hash.
+                let mut data = Vec::with_capacity(2);
+                data.push((current, current_value));
+                data.push((key, value));
+                node[index] = Some(Entry::Collision(Rc::new(CollisionNode { hash, data })));
+                None
+            } else {
+                let child = merge_values::<K, V, S>(current, current_value, current_hash, key, value, hash, shift + 5);
+                node[index] = Some(Entry::Branch(Rc::new(child)));
+                None
+            }
+        }
+        Some(Entry::Collision(mut collision)) => {
+            let result = collision_insert::<K, V, S>(&mut Rc::make_mut(&mut collision).data, key, value);
+            node[index] = Some(Entry::Collision(collision));
+            result
+        }
+        Some(Entry::Branch(mut child)) => {
+            let result = node_insert::<K, V, S>(Rc::make_mut(&mut child), hash, shift + 5, key, value);
+            node[index] = Some(Entry::Branch(child));
+            result
+        }
+    }
+}
+
+/// Takes the entry out of a node that has just one entry, a single pair, as `remove` does before it drops the node.
+fn take_lone<K: Drop, V: Drop>(node: &mut Node<K, V>) -> Option<Entry<K, V>>
+    ensures { elim result [ Some entry ↦ specs.Lone (specs.make node.old) entry | None ↦ (specs.make node.new) ≡ (specs.make node.old) ] }
+{
+    let mut count: usize = 0;
+    let mut first: usize = 0;
+    let mut i: usize = 0;
+    while i < node.len() {
+        if node[i].is_some() {
+            if count == 0 {
+                first = i;
+            }
+            count += 1;
+        }
+        i += 1;
+    }
+    if count == 1 {
+        match &node[first] {
+            Some(Entry::Single(_, _, _)) => {}
+            _ => return None,
+        }
+        mem::replace(&mut node[first], None)
+    } else {
+        None
+    }
+}
+
+/// Takes the pair of the key out of a node at this level, copying the nodes on the way that others share.
+fn node_remove<K: Hash + Clone + ExactClone + Drop, V: Clone + ExactClone + Drop, S: SteadyHasher>(
+    node: &mut Node<K, V>,
+    hash: u32,
+    shift: u32,
+    key: &K,
+) -> Option<(K, V)>
+    requires {
+        specs.InNode K-PartialEq.eq (specs.hash.Hashes S-BuildHasher.starts K-Hash.hash) shift (hash % 2 ^ shift) 0 (specs.make node.old)
+        × specs.Hashed (specs.hash.Hashes S-BuildHasher.starts K-Hash.hash) key.now hash × (shift < 32)
+    }
+    ensures { result ≡ specs.found (K-PartialEq.eq key.now) (specs.pairs (specs.make node.old)) }
+    ensures after { specs.Removes K-PartialEq.eq (K-PartialEq.eq key.now) (specs.pairs (specs.make node.old)) (specs.pairs (specs.make node.new)) }
+    ensures placed { specs.InNode K-PartialEq.eq (specs.hash.Hashes S-BuildHasher.starts K-Hash.hash) shift (hash % 2 ^ shift) 0 (specs.make node.new) }
+{
+    let index = mask(hash, shift);
+    let old = mem::replace(&mut node[index], None);
+    match old {
+        None => None,
+        Some(Entry::Single(current, current_value, current_hash)) => {
+            if *key == current {
+                Some((current, current_value))
+            } else {
+                node[index] = Some(Entry::Single(current, current_value, current_hash));
+                None
+            }
+        }
+        Some(Entry::Collision(mut collision)) => {
+            let hash_of = collision.hash;
+            let coll = Rc::make_mut(&mut collision);
+            let removed = collision_remove::<K, V, S>(&mut coll.data, key);
+            if coll.data.len() == 1 {
+                // One pair is left: it goes back into the slot.
+                match coll.data.pop() {
+                    Some((k, v)) => node[index] = Some(Entry::Single(k, v, hash_of)),
+                    None => unreachable!(),
+                }
+            } else {
+                node[index] = Some(Entry::Collision(collision));
+            }
+            removed
+        }
+        Some(Entry::Branch(mut child)) => {
+            let removed = node_remove::<K, V, S>(Rc::make_mut(&mut child), hash, shift + 5, key);
+            match removed {
+                None => node[index] = Some(Entry::Branch(child)),
+                Some(_) => {
+                    // A child with one pair left goes, and its pair comes up a level.
+                    match take_lone(Rc::make_mut(&mut child)) {
+                        Some(entry) => node[index] = Some(entry),
+                        None => node[index] = Some(Entry::Branch(child)),
+                    }
+                }
+            }
+            removed
+        }
+    }
+}
+
+/// A persistent hash map. Its nodes are shared by `Rc`, so a clone costs one count, and `insert` and `remove` copy
+/// only the nodes on the path to the key that another map shares.
+///
+/// A contract sees the list of the pairs, in the order of the trie, which depends on the hashes. So contracts say what
+/// `found` gives for each key, and not where a pair is.
+#[keyed_by(Hash, SteadyHasher)]
+#[derive(Drop)]
+pub struct HashMap<K: Hash, V, S: SteadyHasher = FoldState> {
+    root: Rc<Node<K, V>>,
+    size: usize,
+    hasher: S,
+
+    ghost sound: { specs.Sound K-PartialEq.eq (specs.hash.Hashes S-BuildHasher.starts K-Hash.hash) (specs.make root) size },
+}
+
+impl<K: Hash, V, S: SteadyHasher> Model for HashMap<K, V, S> {
+    ghost Value = { List (K × V) };
+    ghost HashMap = { λ root size hasher. specs.pairs (specs.make root) };
+}
+
+impl<K: Hash, V> HashMap<K, V> {
+    /// An empty map, with Rattle's `FoldState` as its hasher.
+    pub fn new() -> HashMap<K, V>
+        ensures { result ≡ [] }
+    {
+        HashMap::with_hasher(FoldState)
+    }
+
+    /// A map with one pair.
+    pub fn unit(key: K, value: V) -> HashMap<K, V>
+    where
+        K: Clone + ExactClone + Drop,
+        V: Clone + ExactClone + Drop,
+        ensures { result ≡ [ (key, value) ] }
+    {
+        let mut map = HashMap::new();
+        map.insert(key, value);
+        map
+    }
+}
+
+impl<K: Hash, V, S: SteadyHasher> HashMap<K, V, S> {
+    /// An empty map with this hasher.
+    pub fn with_hasher(hasher: S) -> HashMap<K, V, S>
+        ensures { result ≡ [] }
+    {
+        HashMap { root: Rc::new(empty_slots()), size: 0, hasher }
+    }
+
+    /// The number of pairs.
+    pub fn len(&self) -> usize
+        ensures { result ≡ length self.now }
+    {
+        self.size
+    }
+
+    /// Whether there are no pairs.
+    pub fn is_empty(&self) -> bool
+        ensures { result ≡ eqb (length self.now) 0 }
+    {
+        self.size == 0
+    }
+
+    /// The value of the key.
+    pub fn get(&self, key: &K) -> Option<&V>
+        ensures {
+            elim result [ Some value ↦ Some value.now | None ↦ None ] ≡ specs.lookup (K-PartialEq.eq key.now) self.now
+        }
+    {
+        let hash = (hash_with(&self.hasher, key) % 4294967296) as u32;
+        node_get::<K, V, S>(&self.root, hash, 0, key)
+    }
+
+    /// Whether a key equal to this one is in the map.
+    pub fn contains_key(&self, key: &K) -> bool
+        ensures { result ≡ specs.is_some (specs.lookup (K-PartialEq.eq key.now) self.now) }
+    {
+        self.get(key).is_some()
+    }
+
+    /// Puts the pair in, in the place of the pair with an equal key, and gives back that pair's value. The nodes on the
+    /// way that another map shares are copied first.
+    pub fn insert(&mut self, key: K, value: V) -> Option<V>
+    where
+        K: Clone + ExactClone + Drop,
+        V: Clone + ExactClone + Drop,
+        ensures { result ≡ specs.lookup (K-PartialEq.eq key) self.old }
+        ensures after { specs.Puts K-PartialEq.eq key value self.old self.new }
+        panics_only_if { 2 ^ 64 ≤ length self.old + 1 ⊎ bounds-panic }
+    {
+        let hash = (hash_with(&self.hasher, &key) % 4294967296) as u32;
+        let result = node_insert::<K, V, S>(Rc::make_mut(&mut self.root), hash, 0, key, value);
+        match result {
+            Some((_, old)) => Some(old),
+            None => {
+                self.size = match self.size.checked_add(1) {
+                    Some(size) => size,
+                    None => panic!("a map can't hold more pairs"),
+                };
+                None
+            }
+        }
+    }
+
+    /// Takes the pair of the key out, and gives back its value. The nodes on the way that another map shares are copied
+    /// first.
+    pub fn remove(&mut self, key: &K) -> Option<V>
+    where
+        K: Clone + ExactClone + Drop,
+        V: Clone + ExactClone + Drop,
+        ensures { result ≡ specs.lookup (K-PartialEq.eq key.now) self.old }
+        ensures after { specs.Removes K-PartialEq.eq (K-PartialEq.eq key.now) self.old self.new }
+    {
+        let hash = (hash_with(&self.hasher, key) % 4294967296) as u32;
+        match node_remove::<K, V, S>(Rc::make_mut(&mut self.root), hash, 0, key) {
+            Some((_, old)) => {
+                self.size -= 1;
+                Some(old)
+            }
+            None => None,
+        }
+    }
+}
+
+impl<K: Hash + Clone + ExactClone + Drop, V: Clone + ExactClone + Drop, S: SteadyHasher + Clone> HashMap<K, V, S> {
+    /// A new map with the pair put in. This map stays as it was, and the two share all nodes off the path to the key.
+    pub fn update(&self, key: K, value: V) -> HashMap<K, V, S>
+        ensures { specs.Puts K-PartialEq.eq key value self.now result }
+        panics_only_if { 2 ^ 64 ≤ length self.now + 1 ⊎ bounds-panic }
+    {
+        let mut out = self.clone();
+        out.insert(key, value);
+        out
+    }
+
+    /// A new map without the pair of the key. This map stays as it was.
+    pub fn without(&self, key: &K) -> HashMap<K, V, S>
+        ensures { specs.Removes K-PartialEq.eq (K-PartialEq.eq key.now) self.now result }
+    {
+        let mut out = self.clone();
+        out.remove(key);
+        out
+    }
+}
+
+impl<K: Hash, V, S: SteadyHasher + Clone> Clone for HashMap<K, V, S> {
+    ghost is_clone = { specs.clone.Equal };
+    ghost exact = { specs.clone.always };
+
+    /// Another map with the same pairs, which shares every node with this one.
+    fn clone(&self) -> HashMap<K, V, S> {
+        HashMap { root: self.root.clone(), size: self.size, hasher: self.hasher.clone() }
+    }
+}

@@ -1,0 +1,153 @@
+-- Copyright 2026 The im-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- A change to the pairs of one slot is the same change to the pairs of the whole node, since no other slot has the key.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Traits.Cmp use IsEquivalence
+from Rattle.im.crate.proofs.Lists use alike_gone, append_none, append_some, bool_cases, cons_hit, cons_skip, flip, true_false
+from Rattle.im.specs use Puts, Removes, found, is_some
+from native.List use length, length-append
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub option_cases : {A : Type 0} (o : Option A) → (o ≡ none) ⊎ ((x : A) × (o ≡ some x))
+option_cases none = inl refl
+option_cases (some x) = inr (x, refl)
+
+mod _ {K V : Type 0} where
+  -- Two lists that agree on a search agree on it with the same list after them.
+  pub same_front : (t : K → Bool) (xs ys rest : List (K × V)) → found t xs ≡ found t ys
+      → found t (xs ++ rest) ≡ found t (ys ++ rest)
+  same_front t xs ys rest same =
+      elim (option_cases (found t xs)) [
+        | inl gone ↦ append_none t xs rest gone ∙ sym (append_none t ys rest (sym same ∙ gone))
+        | inr hit ↦ append_some t xs rest hit.0 hit.1 ∙ sym (append_some t ys rest hit.0 (sym same ∙ hit.1))
+      ]
+
+  pub right_gone : (t : K → Bool) (xs ys : List (K × V)) → found t ys ≡ none → found t (xs ++ ys) ≡ found t xs
+  right_gone t xs ys gone =
+      elim (option_cases (found t xs)) [
+        | inl none_here ↦ append_none t xs ys none_here ∙ gone ∙ sym none_here
+        | inr hit ↦ append_some t xs ys hit.0 hit.1 ∙ sym hit.1
+      ]
+
+mod _ {K V : Type 0} (eq : K → K → Bool) (laws : IsEquivalence eq) where
+  abbrev chosen : K → V → K → List (K × V) → Option (K × V)
+  chosen key value other old = cond (eq key other) (some (key, value)) (found (eq other) old)
+
+  pub puts_front : (key : K) (value : V) (xs ys rest : List (K × V)) → Puts eq key value xs ys → found (eq key) rest ≡ none
+      → Puts eq key value (xs ++ rest) (ys ++ rest)
+  puts_front key value xs ys rest put gone = record {
+    pairs = λ other.
+      elim (bool_cases (eq key other)) [
+        | inl ko ↦
+            let here : found (eq other) ys ≡ some (key, value) =
+                put.pairs other ∙ ap (λ b. cond b (some (key, value)) (found (eq other) xs)) ko in
+            append_some (eq other) ys rest (key, value) here
+            ∙ sym (ap (λ b. cond b (some (key, value)) (found (eq other) (xs ++ rest))) ko)
+        | inr nko ↦
+            let here : found (eq other) ys ≡ found (eq other) xs =
+                put.pairs other ∙ ap (λ b. cond b (some (key, value)) (found (eq other) xs)) nko in
+            same_front (eq other) ys xs rest here
+            ∙ sym (ap (λ b. cond b (some (key, value)) (found (eq other) (xs ++ rest))) nko)
+      ];
+    size =
+      let s = ap {B = ℕ} (λ o. cond (is_some o) 0 1) (right_gone (eq key) xs rest gone) in
+      omega only (put.size, length-append ys rest, length-append xs rest, s);
+  }
+
+  pub puts_back : (key : K) (value : V) (front xs ys : List (K × V)) → found (eq key) front ≡ none → Puts eq key value xs ys
+      → Puts eq key value (front ++ xs) (front ++ ys)
+  puts_back key value front xs ys gone put = record {
+    pairs = λ other.
+      elim (bool_cases (eq key other)) [
+        | inl ko ↦
+            let none_front = alike_gone eq laws front key other ko gone in
+            append_none (eq other) front ys none_front ∙ put.pairs other
+            ∙ ap (λ b. cond b (some (key, value)) (found (eq other) xs)) ko
+            ∙ sym (ap (λ b. cond b (some (key, value)) (found (eq other) (front ++ xs))) ko)
+        | inr nko ↦
+            let back : found (eq other) ys ≡ found (eq other) xs =
+                put.pairs other ∙ ap (λ b. cond b (some (key, value)) (found (eq other) xs)) nko in
+            elim (option_cases (found (eq other) front)) [
+              | inl none_front ↦
+                  append_none (eq other) front ys none_front ∙ back ∙ sym (append_none (eq other) front xs none_front)
+                  ∙ sym (ap (λ b. cond b (some (key, value)) (found (eq other) (front ++ xs))) nko)
+              | inr hit ↦
+                  append_some (eq other) front ys hit.0 hit.1 ∙ sym (append_some (eq other) front xs hit.0 hit.1)
+                  ∙ sym (ap (λ b. cond b (some (key, value)) (found (eq other) (front ++ xs))) nko)
+            ]
+      ];
+    size =
+      let s = ap {B = ℕ} (λ o. cond (is_some o) 0 1) (append_none (eq key) front xs gone) in
+      omega only (put.size, length-append front ys, length-append front xs, s);
+  }
+
+  -- Two pairs with keys that differ, in either order.
+  pub swap_found : (a b : K × V) (other : K) → eq a.0 b.0 ≡ false
+      → found (eq other) (a ∷ b ∷ []) ≡ found (eq other) (b ∷ a ∷ [])
+  swap_found a b other apart =
+      elim (bool_cases (eq other a.0)) [
+        | inl oa ↦
+            let ob : eq other b.0 ≡ false = laws.congr other a.0 b.0 oa ∙ apart in
+            cons_hit (eq other) a (b ∷ []) oa ∙ sym (cons_skip (eq other) b (a ∷ []) ob ∙ cons_hit (eq other) a [] oa)
+        | inr noa ↦
+            cons_skip (eq other) a (b ∷ []) noa
+            ∙ sym (elim (bool_cases (eq other b.0)) [
+                | inl ob ↦ cons_hit (eq other) b (a ∷ []) ob ∙ sym (cons_hit (eq other) b [] ob)
+                | inr nob ↦ cons_skip (eq other) b (a ∷ []) nob ∙ cons_skip (eq other) a [] noa ∙ sym (cons_skip (eq other) b [] nob)
+              ])
+      ]
+
+  pub puts_swap : (key : K) (value : V) (xs : List (K × V)) (a b : K × V) → eq a.0 b.0 ≡ false
+      → Puts eq key value xs (a ∷ b ∷ []) → Puts eq key value xs (b ∷ a ∷ [])
+  puts_swap key value xs a b apart put = record {
+    pairs = λ other. sym (swap_found a b other apart) ∙ put.pairs other;
+    size = put.size;
+  }
+
+  pub removes_front : (key : K) (xs ys rest : List (K × V)) → Removes eq (eq key) xs ys → found (eq key) rest ≡ none
+      → Removes eq (eq key) (xs ++ rest) (ys ++ rest)
+  removes_front key xs ys rest cut gone = record {
+    pairs = λ other.
+      elim (bool_cases (eq key other)) [
+        | inl ko ↦
+            let here : found (eq other) ys ≡ none = cut.pairs other ∙ ap (λ b. cond b none (found (eq other) xs)) ko in
+            append_none (eq other) ys rest here ∙ alike_gone eq laws rest key other ko gone
+            ∙ sym (ap (λ b. cond b none (found (eq other) (xs ++ rest))) ko)
+        | inr nko ↦
+            let here : found (eq other) ys ≡ found (eq other) xs = cut.pairs other ∙ ap (λ b. cond b none (found (eq other) xs)) nko in
+            same_front (eq other) ys xs rest here ∙ sym (ap (λ b. cond b none (found (eq other) (xs ++ rest))) nko)
+      ];
+    size =
+      let s = ap {B = ℕ} (λ o. cond (is_some o) 1 0) (right_gone (eq key) xs rest gone) in
+      omega only (cut.size, length-append ys rest, length-append xs rest, s);
+  }
+
+  pub removes_back : (key : K) (front xs ys : List (K × V)) → found (eq key) front ≡ none → Removes eq (eq key) xs ys
+      → Removes eq (eq key) (front ++ xs) (front ++ ys)
+  removes_back key front xs ys gone cut = record {
+    pairs = λ other.
+      elim (bool_cases (eq key other)) [
+        | inl ko ↦
+            append_none (eq other) front ys (alike_gone eq laws front key other ko gone) ∙ cut.pairs other
+            ∙ ap (λ b. cond b none (found (eq other) xs)) ko
+            ∙ sym (ap (λ b. cond b none (found (eq other) (front ++ xs))) ko)
+        | inr nko ↦
+            let back : found (eq other) ys ≡ found (eq other) xs = cut.pairs other ∙ ap (λ b. cond b none (found (eq other) xs)) nko in
+            elim (option_cases (found (eq other) front)) [
+              | inl none_front ↦
+                  append_none (eq other) front ys none_front ∙ back ∙ sym (append_none (eq other) front xs none_front)
+                  ∙ sym (ap (λ b. cond b none (found (eq other) (front ++ xs))) nko)
+              | inr hit ↦
+                  append_some (eq other) front ys hit.0 hit.1 ∙ sym (append_some (eq other) front xs hit.0 hit.1)
+                  ∙ sym (ap (λ b. cond b none (found (eq other) (front ++ xs))) nko)
+            ]
+      ];
+    size =
+      let s = ap {B = ℕ} (λ o. cond (is_some o) 1 0) (append_none (eq key) front xs gone) in
+      omega only (cut.size, length-append front ys, length-append front xs, s);
+  }

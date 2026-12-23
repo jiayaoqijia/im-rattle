@@ -1,0 +1,12 @@
+{
+  "name": "im-rattle",
+  "version": "0.1.0",
+  "description": "Use im-rattle, a proved persistent hash map for Rattle: a clone is cheap, a change copies only the path to the key, and every version keeps the pairs its contract says.",
+  "author": {
+    "name": "jiayaoqijia",
+    "url": "https://github.com/jiayaoqijia"
+  },
+  "license": "GPL-3.0-only",
+  "homepage": "https://github.com/jiayaoqijia/im-rattle",
+  "repository": "https://github.com/jiayaoqijia/im-rattle"
+}

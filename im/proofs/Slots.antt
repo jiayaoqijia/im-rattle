@@ -1,0 +1,21 @@
+-- Copyright 2026 The im-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Facts about a node's list of slots.
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.im.specs use Entry, Node, entry_size, make, make_cons, node_size, slot_size
+from native.List use get_elem?
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, ◌≡◌
+
+-- An entry in a slot is smaller than its node, so dropping a trie ends.
+pub smaller : {K V : Type 0} (slots : List (Option (Entry K V))) (index : ℕ) (entry : Entry K V)
+    → get_elem? slots index ≡ some (some entry) → entry_size entry < suc (node_size (make slots))
+smaller [] _ _ at = absurd (cc at)
+smaller (none ∷ rest) zero _ at = absurd (cc at)
+smaller (some first ∷ rest) zero entry at =
+    let same : first ≡ entry = cc at in
+    rw (← same) (omega (make_cons (some first) rest))
+smaller (slot ∷ rest) (suc index) entry at =
+    omega (smaller rest index entry at, make_cons slot rest)

@@ -1,0 +1,48 @@
+-- Copyright 2026 The im-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs {𝓁} ⦃this_target : ThisTarget⦄ where
+
+
+from Rattle.core.specs.Lemmas.Auto use auto
+use Rattle.im.crate.needs {𝓁} as needs
+from Rattle.im.crate.proofs.Slots use smaller
+from RattleGenerated.Logic.Contents {𝓁} use OptionEnds
+from std.Option use Option, none, some
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+from Rattle.im.specs use entry_size, make, node_size
+from Prim.Native.Nat use suc
+
+pub mod Building
+pub mod Cloning
+pub mod Collisions
+pub mod Hashing
+pub mod Inserting
+pub mod Levels
+pub mod Merging
+pub mod Putting
+pub mod Removing
+pub mod Lone
+pub mod Lookups
+pub mod Mapping
+pub mod Lists
+pub mod Slots
+pub mod Spreading
+pub mod Taking
+pub mod Trie
+
+pub ruleset default_tactic = (auto)
+
+slot_ends : {E : Type 0} (P : E → Type 𝓁) (slot : Option E) → ((e : E) → slot ≡ some e → P e) → OptionEnds P slot
+slot_ends _ none _ = tt
+slot_ends _ (some e) each = each e refl
+
+pub Entry-impl-Drop-drop-drop-value-field-0-ends : needs.Entry-impl-Drop-drop-drop-value-field-0-ends-goal
+Entry-impl-Drop-drop-drop-value-field-0-ends known total limit within le =
+    let self_is = total.in-Branch.is in
+    record { lower = (λ index slot at.
+      slot_ends _ slot (λ entry is.
+        let below = smaller total.in-Branch.field-0 index entry (at ∙ ap some is) in
+        let whole : entry_size total.args.self ≡ suc (node_size (make total.in-Branch.field-0)) = ap entry_size self_is in
+        (limit, omega only (below, whole, le))), grind, grind) }

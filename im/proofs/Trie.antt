@@ -1,0 +1,220 @@
+-- Copyright 2026 The im-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- A node's slots: their number, an entry read from one or written to one, the keys under a slot, and where a key's
+-- pair can be.
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.im.crate.proofs.Levels use bits_of, bits_to, mask_lt, power_pos, prefix_lt
+from Rattle.im.crate.proofs.Lists use
+    append_none, append_some, bool_cases, cons_skip, some_inj, some_none, tail_gone, true_false
+from Rattle.im.specs use
+    AllHashed, Entry, Hashed, InEntry, InNode, Node, branch, collision, entry_pairs, found, full, hole, make, mask, nil,
+    pairs, single
+from native.List use get_elem?, length, set
+from native.Nat use mod-lt
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ {K V : Type 0} where
+  -- The pairs of a slot.
+  abbrev pub slot_pairs : Option (Entry K V) → List (K × V)
+  slot_pairs none = []
+  slot_pairs (some entry) = entry_pairs entry
+
+  pub pairs_cons : (slot : Option (Entry K V)) (rest : List (Option (Entry K V)))
+      → pairs (make (slot ∷ rest)) ≡ slot_pairs slot ++ pairs (make rest)
+  pairs_cons none _ = refl
+  pairs_cons (some _) _ = refl
+
+  -- What a search finds in the slot at an index, if there is one.
+  abbrev pub in_slot : (K → Bool) → Option (Option (Entry K V)) → Option (K × V)
+  in_slot _ none = none
+  in_slot _ (some none) = none
+  in_slot test (some (some entry)) = found test (entry_pairs entry)
+
+  pub slot_found : (t : K → Bool) (slot : Option (Entry K V)) → found t (slot_pairs slot) ≡ in_slot t (some slot)
+  slot_found _ none = refl
+  slot_found _ (some _) = refl
+
+  pub right_none : (t : K → Bool) (xs ys : List (K × V)) → found t ys ≡ none → found t (xs ++ ys) ≡ found t xs
+  right_none t xs ys gone =
+      elim (found t xs) as (λ o. found t xs ≡ o → found t (xs ++ ys) ≡ o) [
+        | none ↦ λ is. append_none t xs ys is ∙ gone
+        | some p ↦ λ is. append_some t xs ys p is
+      ] refl
+
+  -- Every key passes the test.
+  abbrev pub AllKeys : (K → Type 0) → List (K × V) → Type 0
+  AllKeys _ [] = Unit {0}
+  AllKeys P (x ∷ rest) = P x.0 × AllKeys P rest
+
+  pub all_append : (P : K → Type 0) (xs ys : List (K × V)) → AllKeys P xs → AllKeys P ys → AllKeys P (xs ++ ys)
+  all_append _ [] _ _ b = b
+  all_append P (x ∷ xs) ys a b = (a.0, all_append P xs ys a.1 b)
+
+  pub all_map : (P Q : K → Type 0) → ((k : K) → P k → Q k) → (xs : List (K × V)) → AllKeys P xs → AllKeys Q xs
+  all_map _ _ _ [] _ = tt
+  all_map P Q f (x ∷ xs) a = (f x.0 a.0, all_map P Q f xs a.1)
+
+mod _ {K V : Type 0} (eq : K → K → Bool) (hashes : K → ℕ → Type 0) where
+  -- ---- Slots and their invariant
+
+  pub tail_inv : (s p i : ℕ) (slot : Option (Entry K V)) (rest : List (Option (Entry K V)))
+      → InNode eq hashes s p i (make (slot ∷ rest)) → InNode eq hashes s p (suc i) (make rest)
+  tail_inv _ _ _ none _ inv = inv
+  tail_inv _ _ _ (some _) _ inv = inv.1
+
+  pub index_le : (s p i : ℕ) (node : Node K V) → InNode eq hashes s p i node → i ≤ 32
+  index_le _ _ _ nil inv = omega only (inv)
+  index_le s p i (hole rest) inv = omega only (index_le s p (suc i) rest inv)
+  index_le s p i (full _ rest) inv = omega only (index_le s p (suc i) rest inv.1)
+
+  pub node_length : (s p i : ℕ) (xs : List (Option (Entry K V))) → InNode eq hashes s p i (make xs) → length xs + i ≡ 32
+  node_length _ _ _ [] inv = omega only (inv)
+  node_length s p i (slot ∷ rest) inv =
+      let tail = node_length s p (suc i) rest (tail_inv s p i slot rest inv) in
+      let is : length (slot ∷ rest) ≡ suc (length rest) = refl in
+      omega only (tail, is)
+
+  pub node_at : (s p i j : ℕ) (xs : List (Option (Entry K V))) (entry : Entry K V) → InNode eq hashes s p i (make xs)
+      → get_elem? xs j ≡ some (some entry) → InEntry eq hashes s p (i + j) entry
+  node_at _ _ _ _ [] _ _ at = absurd (some_none (sym at))
+  node_at _ _ _ zero (none ∷ _) _ _ at = absurd (some_none (sym (some_inj at)))
+  node_at s p i zero (some x ∷ rest) entry inv at =
+      let x_is : x ≡ entry = some_inj (some_inj at) in
+      let plus : i ≡ i + 0 = omega in
+      subst (λ k. InEntry eq hashes s p k entry) plus (subst (InEntry eq hashes s p i) x_is inv.0)
+  node_at s p i (suc j) (slot ∷ rest) entry inv at =
+      let deeper = node_at s p (suc i) j rest entry (tail_inv s p i slot rest inv) at in
+      let plus : suc i + j ≡ i + suc j = omega in
+      subst (λ k. InEntry eq hashes s p k entry) plus deeper
+
+  -- What a slot may hold at this index.
+  abbrev pub SlotIn : (s p k : ℕ) → Option (Entry K V) → Type 0
+  SlotIn _ _ _ none = Unit {0}
+  SlotIn s p k (some entry) = InEntry eq hashes s p k entry
+
+  cons_inv : (s p i : ℕ) (slot : Option (Entry K V)) (rest : List (Option (Entry K V)))
+      → SlotIn s p i slot → InNode eq hashes s p (suc i) (make rest) → InNode eq hashes s p i (make (slot ∷ rest))
+  cons_inv _ _ _ none _ _ inv = inv
+  cons_inv _ _ _ (some _) _ here inv = (here, inv)
+
+  pub head_in : (s p i : ℕ) (slot : Option (Entry K V)) (rest : List (Option (Entry K V)))
+      → InNode eq hashes s p i (make (slot ∷ rest)) → SlotIn s p i slot
+  head_in _ _ _ none _ _ = tt
+  head_in _ _ _ (some _) _ inv = inv.0
+
+  pub node_set : (s p i j : ℕ) (xs : List (Option (Entry K V))) (slot : Option (Entry K V))
+      → InNode eq hashes s p i (make xs) → j < length xs → SlotIn s p (i + j) slot
+      → InNode eq hashes s p i (make (set xs j slot))
+  node_set _ _ _ _ [] _ _ below _ = absurd (omega only (below))
+  node_set s p i zero (x ∷ rest) slot inv _ here =
+      let plus : i + 0 ≡ i = omega in
+      cons_inv s p i slot rest (subst (λ k. SlotIn s p k slot) plus here) (tail_inv s p i x rest inv)
+  node_set s p i (suc j) (x ∷ rest) slot inv below here =
+      let plus : i + suc j ≡ suc i + j = omega in
+      cons_inv s p i x (set rest j slot) (head_in s p i x rest inv)
+        (node_set s p (suc i) j rest slot (tail_inv s p i x rest inv) (omega only (below))
+          (subst (λ k. SlotIn s p k slot) plus here))
+
+  -- ---- The keys under a slot
+
+  abbrev pub KeyAt : (s p : ℕ) → K → Type 0
+  KeyAt s p key = (h : ℕ) × Hashed hashes key h × (h % 2 ^ s ≡ p)
+
+  abbrev pub KeyIn : (s j : ℕ) → K → Type 0
+  KeyIn s j key = (h : ℕ) × Hashed hashes key h × (mask h s ≡ j)
+
+  hashed_all : (s p j c : ℕ) (items : List (K × V)) → AllHashed {K = K} {V = V} hashes c items
+      → c % 2 ^ (s + 5) ≡ p + j * 2 ^ s → AllKeys (KeyAt (s + 5) (p + j * 2 ^ s)) items
+  hashed_all _ _ _ _ [] _ _ = tt
+  hashed_all s p j c (x ∷ rest) all is = ((c, all.0, is), hashed_all s p j c rest all.1 is)
+
+  widen : (s p j : ℕ) → p < 2 ^ s → (key : K) → KeyAt (s + 5) (p + j * 2 ^ s) key → KeyAt s p key
+  widen s p j lt key at = (at.0, at.1, (bits_of at.0 s p j lt at.2).0)
+
+  pub to_slot : (s p j : ℕ) → p < 2 ^ s → (key : K) → KeyAt (s + 5) (p + j * 2 ^ s) key → KeyIn s j key
+  to_slot s p j lt key at = (at.0, at.1, (bits_of at.0 s p j lt at.2).1)
+
+  mutual
+    pub keys_entry : (s p j : ℕ) (entry : Entry K V) → p < 2 ^ s → j < 32 → InEntry eq hashes s p j entry
+        → AllKeys (KeyAt (s + 5) (p + j * 2 ^ s)) (entry_pairs entry)
+    keys_entry s p j (single key _ hash) _ _ inv = ((hash, inv.0, bits_to hash s p j inv.1 inv.2), tt)
+    keys_entry s p j (collision hash items) _ _ inv =
+        hashed_all s p j hash items inv.1 (bits_to hash s p j inv.2 inv.3)
+    keys_entry s p j (branch node) lt jl inv =
+        keys_node (s + 5) (p + j * 2 ^ s) 0 node (prefix_lt s p j lt jl) inv.1
+
+    pub keys_node : (s p i : ℕ) (node : Node K V) → p < 2 ^ s → InNode eq hashes s p i node
+        → AllKeys (KeyAt s p) (pairs node)
+    keys_node _ _ _ nil _ _ = tt
+    keys_node s p i (hole rest) lt inv = keys_node s p (suc i) rest lt inv
+    keys_node s p i (full entry rest) lt inv =
+        let il : i < 32 = omega only (index_le s p (suc i) rest inv.1) in
+        all_append (KeyAt s p) (entry_pairs entry) (pairs rest)
+          (all_map _ _ (widen s p i lt) (entry_pairs entry) (keys_entry s p i entry lt il inv.0))
+          (keys_node s p (suc i) rest lt inv.1)
+
+  -- ---- Where a key can be. Keys that are equal have one hash.
+  mod _ (alike : (q k : K) → eq q k ≡ true → (n m : ℕ) → hashes q n → hashes k m → n ≡ m) where
+    pub same_hash : (q k : K) (H h : ℕ) → Hashed hashes q H → Hashed hashes k h → eq q k ≡ true → H ≡ h
+    same_hash q k H h hq hk e = hq.2 ∙ ap (λ n. n % 4294967296) (alike q k e hq.0 hk.0 hq.1 hk.1) ∙ sym hk.2
+
+    pub none_in : (s j : ℕ) (q : K) (H : ℕ) → Hashed hashes q H → mask H s ≢ j → (xs : List (K × V))
+        → AllKeys (KeyIn s j) xs → found (eq q) xs ≡ none
+    none_in _ _ _ _ _ _ [] _ = refl
+    none_in s j q H hq ne (x ∷ rest) all =
+        elim (bool_cases (eq q x.0)) [
+          | inl hit ↦ absurd (ne (ap (λ h. mask h s) (same_hash q x.0 H all.0.0 hq all.0.1 hit) ∙ all.0.2))
+          | inr miss ↦ cons_skip (eq q) x rest miss ∙ none_in s j q H hq ne rest all.1
+        ]
+
+    pub entry_none : (s p j : ℕ) (entry : Entry K V) → p < 2 ^ s → j < 32 → InEntry eq hashes s p j entry
+        → (q : K) (H : ℕ) → Hashed hashes q H → mask H s ≢ j → found (eq q) (entry_pairs entry) ≡ none
+    entry_none s p j entry lt jl inv q H hq ne =
+        none_in s j q H hq ne (entry_pairs entry)
+          (all_map _ _ (to_slot s p j lt) (entry_pairs entry) (keys_entry s p j entry lt jl inv))
+
+    pub rest_none : (s p i : ℕ) (xs : List (Option (Entry K V))) → InNode eq hashes s p i (make xs) → p < 2 ^ s
+        → (q : K) (H : ℕ) → Hashed hashes q H → mask H s < i → found (eq q) (pairs (make xs)) ≡ none
+    rest_none _ _ _ [] _ _ _ _ _ _ = refl
+    rest_none s p i (none ∷ rest) inv lt q H hq below = rest_none s p (suc i) rest inv lt q H hq (omega only (below))
+    rest_none s p i (some entry ∷ rest) inv lt q H hq below =
+        let il : i < 32 = omega only (index_le s p (suc i) (make rest) inv.1) in
+        append_none (eq q) (entry_pairs entry) (pairs (make rest))
+          (entry_none s p i entry lt il inv.0 q H hq (λ e. omega only (e, below)))
+        ∙ rest_none s p (suc i) rest inv.1 lt q H hq (omega only (below))
+
+    pub slot_none : (s p i : ℕ) (slot : Option (Entry K V)) → i < 32 → SlotIn s p i slot → p < 2 ^ s
+        → (q : K) (H : ℕ) → Hashed hashes q H → mask H s ≢ i → found (eq q) (slot_pairs slot) ≡ none
+    slot_none _ _ _ none _ _ _ _ _ _ _ = refl
+    slot_none s p i (some entry) il here lt q H hq ne = entry_none s p i entry lt il here q H hq ne
+
+    -- A key's pair can only be in the slot of its hash.
+    pub route : (s p i : ℕ) (xs : List (Option (Entry K V))) → InNode eq hashes s p i (make xs) → p < 2 ^ s
+        → (q : K) (H : ℕ) → Hashed hashes q H → i ≤ mask H s
+        → found (eq q) (pairs (make xs)) ≡ in_slot (eq q) (get_elem? xs (mask H s - i))
+    route _ _ _ [] _ _ _ _ _ _ = refl
+    route s p i (slot ∷ rest) inv lt q H hq le =
+        let m = mask H s in
+        let tail = tail_inv s p i slot rest inv in
+        let il : i < 32 = omega only (index_le s p (suc i) (make rest) tail) in
+        let cases : (m ≡ i) ⊎ (i < m) = omega only (le) in
+        ap (found (eq q)) (pairs_cons slot rest)
+        ∙ elim cases [
+            | inl same ↦
+                let at : m - i ≡ 0 = omega only (same) in
+                right_none (eq q) (slot_pairs slot) (pairs (make rest))
+                  (rest_none s p (suc i) rest tail lt q H hq (omega only (same)))
+                ∙ slot_found (eq q) slot
+                ∙ ap (λ k. in_slot (eq q) (get_elem? (slot ∷ rest) k)) (sym at)
+            | inr below ↦
+                let at : suc (m - suc i) ≡ m - i = omega only (below) in
+                append_none (eq q) (slot_pairs slot) (pairs (make rest))
+                  (slot_none s p i slot il (head_in s p i slot rest inv) lt q H hq (λ e. omega only (e, below)))
+                ∙ route s p (suc i) rest tail lt q H hq (omega only (below))
+                ∙ ap (λ k. in_slot (eq q) (get_elem? (slot ∷ rest) k)) at
+          ]

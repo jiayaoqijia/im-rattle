@@ -1,0 +1,169 @@
+-- Copyright 2026 The im-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+
+-- What a map is: its pairs, and what the methods do to them. A contract sees the pairs in the order of the trie, and
+-- says nothing of that order, which depends on the hashes.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from std.Path use refl
+from native.List use get_elem?, length, take
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+abbrev pub is_some : {A : Type 0} → Option A → Bool
+is_some none = false
+is_some (some _) = true
+
+-- The five bits of a hash that pick a slot at the level of this shift.
+abbrev pub mask : ℕ → ℕ → ℕ
+mask hash shift = hash / 2 ^ shift % 32
+
+mod _ {K V : Type 0} where
+  -- The pair whose key passes the test. The keys of a map differ, so at most one does.
+  abbrev pub found : (test : K → Bool) → List (K × V) → Option (K × V)
+  found _ [] = none
+  found test (entry ∷ rest) = cond (test entry.0) (some entry) (found test rest)
+
+  abbrev pub value_of : Option (K × V) → Option V
+  value_of none = none
+  value_of (some entry) = some entry.1
+
+  -- The value that a map gives for a key, so a map is a function from keys to values.
+  abbrev pub lookup : (test : K → Bool) → List (K × V) → Option V
+  lookup test pairs = value_of (found test pairs)
+
+  -- No two keys are equal.
+  abbrev pub Apart : (eq : K → K → Bool) → List (K × V) → Type 0
+  Apart _ [] = Unit {0}
+  Apart eq (entry ∷ rest) = (found (eq entry.0) rest ≡ none) × Apart eq rest
+
+  -- The key now has this pair, which takes the place of the pair with an equal key, and every other key has the
+  -- pair that it had.
+  pub record Puts (eq : K → K → Bool) (key : K) (value : V) (old new : List (K × V)) : Type 0 where
+    pub pairs : (other : K) → found (eq other) new ≡ cond (eq key other) (some (key, value)) (found (eq other) old)
+    pub size : length new ≡ length old + cond (is_some (found (eq key) old)) 0 1
+
+  -- The key that passes the test has gone, and every other key has the pair that it had.
+  pub record Removes (eq : K → K → Bool) (test : K → Bool) (old new : List (K × V)) : Type 0 where
+    pub pairs : (other : K) → found (eq other) new ≡ cond (test other) none (found (eq other) old)
+    pub size : length new + cond (is_some (found test old)) 1 0 ≡ length old
+
+-- The trie as a value. A node has 32 slots, each empty or with an entry: one pair with the 32 bits of its key's
+-- hash, the pairs whose keys have one hash, or a node one level down.
+mutual
+  pub data Entry (K V : Type 0) : Type 0 where
+    single : K → V → ℕ → Entry K V
+    collision : ℕ → List (K × V) → Entry K V
+    branch : Node K V → Entry K V
+
+  pub data Node (K V : Type 0) : Type 0 where
+    nil : Node K V
+    hole : Node K V → Node K V
+    full : Entry K V → Node K V → Node K V
+
+-- The node of a list of slots.
+abbrev pub make : {K V : Type 0} → List (Option (Entry K V)) → Node K V
+make [] = nil
+make (none ∷ rest) = hole (make rest)
+make (some entry ∷ rest) = full entry (make rest)
+
+-- The pairs of the trie, slot by slot.
+abbrev mutual
+  pub entry_pairs : {K V : Type 0} → Entry K V → List (K × V)
+  entry_pairs (single key value _) = (key, value) ∷ []
+  entry_pairs (collision _ items) = items
+  entry_pairs (branch node) = pairs node
+
+  pub pairs : {K V : Type 0} → Node K V → List (K × V)
+  pairs nil = []
+  pairs (hole rest) = pairs rest
+  pairs (full entry rest) = entry_pairs entry ++ pairs rest
+
+-- Where each pair is. `hashes key n` says that the hasher gives the key the number `n`, and a slot holds the lowest
+-- 32 bits of it. At the level of `shift`, every hash in a node has the bits below `shift` of `prefix`, and those of
+-- its slot above them.
+abbrev pub Hashed : {K : Type 0} (hashes : K → ℕ → Type 0) → K → ℕ → Type 0
+Hashed hashes key hash = (n : ℕ) × hashes key n × (hash ≡ n % 4294967296)
+
+mod _ {K V : Type 0} (hashes : K → ℕ → Type 0) where
+  abbrev pub AllHashed : ℕ → List (K × V) → Type 0
+  AllHashed _ [] = Unit {0}
+  AllHashed hash (entry ∷ rest) = Hashed hashes entry.0 hash × AllHashed hash rest
+
+abbrev mutual
+  pub InEntry : {K V : Type 0} (eq : K → K → Bool) (hashes : K → ℕ → Type 0) (shift prefix index : ℕ) → Entry K V
+      → Type 0
+  InEntry _ hashes shift prefix index (single key _ hash) =
+      Hashed hashes key hash × (hash % 2 ^ shift ≡ prefix) × (mask hash shift ≡ index)
+  InEntry {K} {V} eq hashes shift prefix index (collision hash items) =
+      (32 ≤ shift + 5) × AllHashed {K = K} {V = V} hashes hash items × (hash % 2 ^ shift ≡ prefix) × (mask hash shift ≡ index)
+      × (2 ≤ length items) × Apart eq items
+  InEntry eq hashes shift prefix index (branch node) =
+      (shift + 5 < 32) × InNode eq hashes (shift + 5) (prefix + index * 2 ^ shift) 0 node
+
+  pub InNode : {K V : Type 0} (eq : K → K → Bool) (hashes : K → ℕ → Type 0) (shift prefix index : ℕ) → Node K V
+      → Type 0
+  InNode _ _ _ _ index nil = index ≡ 32
+  InNode eq hashes shift prefix index (hole rest) = InNode eq hashes shift prefix (suc index) rest
+  InNode eq hashes shift prefix index (full entry rest) =
+      InEntry eq hashes shift prefix index entry × InNode eq hashes shift prefix (suc index) rest
+
+-- A sound map: every pair is where its hash says, the pairs of one hash have keys that differ, and `size` counts the
+-- pairs.
+abbrev pub Sound : {K V : Type 0} (eq : K → K → Bool) (hashes : K → ℕ → Type 0) → Node K V → ℕ → Type 0
+Sound eq hashes root size = InNode eq hashes 0 0 0 root × (length (pairs root) ≡ size)
+
+-- The slot at this index of a node, if the node has so many.
+abbrev pub at : {K V : Type 0} → Node K V → ℕ → Option (Option (Entry K V))
+at nil _ = none
+at (hole _) zero = some none
+at (hole rest) (suc index) = at rest index
+at (full entry _) zero = some (some entry)
+at (full _ rest) (suc index) = at rest index
+
+-- A node whose one entry is this single pair, in the slot at `index`.
+abbrev pub Lone : {K V : Type 0} → Node K V → Entry K V → Type 0
+Lone {K} {V} node entry = (key : K) × (value : V) × (hash : ℕ) × (index : ℕ) × (entry ≡ single key value hash)
+    × (pairs node ≡ (key, value) ∷ []) × (at node index ≡ some (some entry))
+
+-- How many slots have an entry.
+abbrev pub occupied : {A : Type 0} → List (Option A) → ℕ
+occupied [] = 0
+occupied (none ∷ rest) = occupied rest
+occupied (some _ ∷ rest) = suc (occupied rest)
+
+-- Where the loop over a collision's pairs has found the key, if it has.
+abbrev pub Seen : {K V : Type 0} (test : K → Bool) → List (K × V) → Option ℕ → Type 0
+Seen test seen none = found test seen ≡ none
+Seen {K} {V} test seen (some at) = (at < length seen) × (pair : K × V) × (get_elem? seen at ≡ some pair) × (test pair.0 ≡ true)
+
+-- The first slot with an entry, among those seen, if there are any.
+abbrev pub FirstAt : {A : Type 0} → List (Option A) → ℕ → ℕ → ℕ → Type 0
+FirstAt {A} seen i count first = (count ≡ 0) ⊎ ((first < i) × (entry : A) × (get_elem? seen first ≡ some (some entry))
+    × (occupied (take first seen) ≡ 0))
+
+-- A measure for the recursion over the trie.
+abbrev mutual
+  pub entry_size : {K V : Type 0} → Entry K V → ℕ
+  entry_size (single _ _ _) = 0
+  entry_size (collision _ _) = 0
+  entry_size (branch node) = suc (node_size node)
+
+  pub node_size : {K V : Type 0} → Node K V → ℕ
+  node_size nil = 0
+  node_size (hole rest) = node_size rest
+  node_size (full entry rest) = suc (entry_size entry + node_size rest)
+
+-- What a slot adds to the measure.
+abbrev pub slot_size : {K V : Type 0} → Option (Entry K V) → ℕ
+slot_size none = 0
+slot_size (some entry) = suc (entry_size entry)
+
+pub make_cons : {K V : Type 0} (slot : Option (Entry K V)) (rest : List (Option (Entry K V)))
+    → node_size (make (slot ∷ rest)) ≡ slot_size slot + node_size (make rest)
+make_cons none rest = omega
+make_cons (some entry) rest = omega

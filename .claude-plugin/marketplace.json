@@ -1,0 +1,15 @@
+{
+  "name": "im-rattle",
+  "owner": {
+    "name": "jiayaoqijia",
+    "url": "https://github.com/jiayaoqijia"
+  },
+  "description": "Use im-rattle, a proved persistent hash map for Rattle: a clone is cheap, a change copies only the path to the key, and every version keeps the pairs its contract says.",
+  "plugins": [
+    {
+      "name": "im-rattle",
+      "source": "./",
+      "description": "Use im-rattle, a proved persistent hash map for Rattle: a clone is cheap, a change copies only the path to the key, and every version keeps the pairs its contract says."
+    }
+  ]
+}

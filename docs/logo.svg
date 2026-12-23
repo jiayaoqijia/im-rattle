@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="im-rattle: two roots of a tree that share their lower nodes, and a check mark">
+  <rect width="128" height="128" rx="28" fill="#1b2a33"/>
+  <g stroke-width="5" stroke-linecap="round">
+    <path d="M40 30 L30 62 M40 30 L64 62" stroke="#9bd4ff"/>
+    <path d="M88 30 L64 62 M88 30 L98 62" stroke="#ffd166"/>
+    <path d="M64 62 L52 92 M64 62 L76 92" stroke="#9bd4ff"/>
+  </g>
+  <circle cx="40" cy="28" r="10" fill="#9bd4ff"/>
+  <circle cx="88" cy="28" r="10" fill="#ffd166"/>
+  <circle cx="30" cy="64" r="8" fill="#5f8fa8"/>
+  <circle cx="64" cy="64" r="9" fill="#9bd4ff"/>
+  <circle cx="98" cy="64" r="8" fill="#ffd166"/>
+  <circle cx="52" cy="94" r="7" fill="#5f8fa8"/>
+  <circle cx="76" cy="94" r="7" fill="#5f8fa8"/>
+  <path d="M84 108 L92 116 L110 98" fill="none" stroke="#5fe3a1" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

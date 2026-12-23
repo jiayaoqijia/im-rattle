@@ -1,0 +1,101 @@
+-- Copyright 2026 The im-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What each loop keeps, and why each loop and each recursion ends.
+from RattleGenerated.Prelude use ThisTarget
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+use Rattle.im.crate.given {𝓁} as asked_for
+from Rattle.im.specs use Entry, FirstAt, Node, Seen, entry_size, found, node_size, occupied
+from RattleOwnership.References use MutValue, RefValue
+from native.List use get_elem?, length, replicate, take
+from std.Option use Option, none, some
+from std.Path use ap, refl, ◌≡◌
+from RattleStatements.Proofs.Settled use by_induction
+from RattleOwnership.Model use Model, left_of, unlisted
+from std.List use List, [], map, ◌∷◌
+from Rattle.im.specs use make, make_cons, slot_size
+from Rattle.core.contracts use option-Option-make-None, option-Option-make-Some, option-Option-read
+from RattleDescriptions.Reader use a_field, case_at, last_case, making, next_case
+from RattleOwnership.Model use number_of
+from RattleDescriptions.Function {𝓁} use no_ends
+from RattleGenerated.Linking {𝓁} use no_declarations
+from RattleStatements.Proofs.Settled {𝓁} use Alike
+from RattleDescriptions.Reader use Reader
+from RattleOwnership.Ends use Ends
+from RattleOwnership.Model use number, pair
+
+abbrev pub empty_slots : (g : _) → asked_for.empty_slots-given g
+empty_slots g = record {
+  loop-i = λ now. (now.slots ≡ replicate now.i none) × (now.i ≤ 32);
+  loop-i-measure = λ now. 32 - now.i;
+}
+
+abbrev pub collision_get : (g : _) → asked_for.collision_get-given g
+collision_get g = record {
+  loop-i = λ now. (now.i ≤ length now.data.now) × (found (g.K-PartialEq.eq now.key.now) (take now.i now.data.now) ≡ none);
+  loop-i-measure = λ now. length now.data - now.i;
+}
+
+abbrev pub collision_insert : (g : _) → asked_for.collision_insert-given g
+collision_insert g = record {
+  loop-i = λ now. (now.data.old ≡ now.args.data.old) × (now.i ≤ length now.data.old)
+      × (found (g.K-PartialEq.eq now.key) (take now.i now.data.old) ≡ none);
+  loop-i-measure = λ now. length now.data - now.i;
+}
+
+abbrev pub collision_remove : (g : _) → asked_for.collision_remove-given g
+collision_remove g = record {
+  loop-i = λ now. (now.data.old ≡ now.args.data.old) × (now.i ≤ length now.data.old)
+      × Seen (g.K-PartialEq.eq now.key.now) (take now.i now.data.old) now.at;
+  loop-i-measure = λ now. length now.data - now.i;
+}
+
+abbrev pub take_lone : (g : _) → asked_for.take_lone-given g
+take_lone g = record {
+  loop-i = λ now. (now.node.old ≡ now.args.node.old) × (now.i ≤ length now.node.old)
+      × (now.count ≡ occupied (take now.i now.node.old)) × (now.count ≤ now.i)
+      × FirstAt now.node.old now.i now.count now.first;
+  loop-i-measure = λ now. length now.node - now.i;
+}
+
+abbrev pub Entry-impl-Drop-drop-size : asked_for.Entry-impl-Drop-drop-size-type
+Entry-impl-Drop-drop-size = λ _ _ _ _ entry. entry_size entry
+
+abbrev pub node_get-size : asked_for.node_get-size-type
+node_get-size = λ _ _ _ _ _ _ _ _ _ _ _ node hash shift key. 32 - shift
+
+abbrev pub merge_values-size : asked_for.merge_values-size-type
+merge_values-size = λ _ _ _ _ _ _ _ _ _ _ _ _ _ key1 value1 hash1 key2 value2 hash2 shift. 32 - shift
+
+abbrev pub node_insert-size : asked_for.node_insert-size-type
+node_insert-size = λ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ node hash shift key value. 32 - shift
+
+abbrev pub node_remove-size : asked_for.node_remove-size-type
+node_remove-size = λ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ node hash shift key. 32 - shift
+
+nodes_alike : {K V : Type 0} (F G : Model → Option (Entry K V)) → ((x : Model) → slot_size (F x) ≡ slot_size (G x))
+    → (xs : List Model) → node_size (make (map F xs)) ≡ node_size (make (map G xs))
+nodes_alike F G each [] = refl
+nodes_alike F G each (x ∷ rest) =
+    omega (make_cons (F x) (map F rest), make_cons (G x) (map G rest), each x, nodes_alike F G each rest)
+
+option_alike : {K V : Type 0} (f h : Reader (Entry K V)) → Alike entry_size f h → (π : Ends) (x : Model)
+    → slot_size (option-Option-read {𝓁} no_declarations (Entry K V) no_ends f x)
+      ≡ slot_size (option-Option-read {𝓁} no_declarations (Entry K V) π h x)
+option_alike f h same π (number n) = refl
+option_alike {K} {V} f h same π (pair v fields) = by_variant (number_of v)
+  where
+    by_variant : (k : ℕ)
+        → slot_size (case_at (next_case (making (option-Option-make-None {𝓁} (Entry K V)))
+            (last_case (a_field f (λ e. making (option-Option-make-Some {𝓁} (Entry K V) e))))) k fields)
+          ≡ slot_size (case_at (next_case (making (option-Option-make-None {𝓁} (Entry K V)))
+            (last_case (a_field h (λ e. making (option-Option-make-Some {𝓁} (Entry K V) e))))) k fields)
+    by_variant zero = refl
+    by_variant (suc _) = ap suc (same (left_of fields))
+
+pub Entry-impl-Drop-drop-size-settled : asked_for.Entry-impl-Drop-drop-size-settled-goal Entry-impl-Drop-drop-size
+Entry-impl-Drop-drop-size-settled g π m =
+    by_induction {𝓁} entry_size refl
+        (λ f h same. (λ _. refl, (λ _. refl, λ m'. ap suc (nodes_alike _ _ (option_alike f h same π) (unlisted (left_of m')))))) (left_of m)

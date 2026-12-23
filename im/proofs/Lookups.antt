@@ -1,0 +1,107 @@
+-- Copyright 2026 The im-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Looking up a key in the trie.
+from RattleGenerated.Prelude use ThisTarget, inl, inr
+mod Lookups {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.im.crate.needs {𝓁} as needs
+from Rattle.im.crate.proofs.Hashing use equal_keys
+from Rattle.im.crate.proofs.Levels use bits_to, mask_lt, power_pos
+from Rattle.im.crate.proofs.Lists use cons_hit, cons_skip, some_inj
+from Rattle.im.crate.proofs.Trie use in_slot, node_at, node_length, route
+from Rattle.core.specs.Traits.Hash use Hashes
+from Rattle.im.specs use InEntry, InNode, entry_pairs, found, make, mask, pairs, value_of
+from native.List use get_elem?, length
+from native.Nat use mod-lt
+from std.Option use Option, none, some
+from RattleOwnership.References use RefValue
+from std.List use [], ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub node_get-in_bounds-value : needs.node_get-in_bounds-value-goal
+node_get-in_bounds-value g known =
+    let inv = known.requires.0 in
+    omega only (node_length g.K-PartialEq.eq (Hashes g.S-BuildHasher.starts g.K-Hash.hash) known.args.shift
+        (known.args.hash % 2 ^ known.args.shift) 0 known.args.node.now inv, ap length known.deref.ensures.value, known.mask-index.ensures.value,
+      mask_lt known.args.hash known.args.shift)
+
+-- The slot of the hash, as the node has it.
+pub node_get-node_get-requires : needs.node_get-node_get-requires-goal
+node_get-node_get-requires g known =
+    let eq = g.K-PartialEq.eq in
+    let hs = Hashes g.S-BuildHasher.starts g.K-Hash.hash in
+    let s = known.args.shift in
+    let hash = known.args.hash in
+    let xs = known.args.node.now in
+    let index = known.mask-index.result in
+    let at : get_elem? xs index ≡ some (some known.in-Some.field-0) =
+        sym (ap (λ l. get_elem? l index) known.deref.ensures.value) ∙ known.element-value.is ∙ ap some known.in-Some.is in
+    let here : InEntry eq hs s (hash % 2 ^ s) (0 + index) known.in-Some.field-0 =
+        node_at eq hs s (hash % 2 ^ s) 0 index xs known.in-Some.field-0 known.requires.0 at in
+    let branch = subst (InEntry eq hs s (hash % 2 ^ s) (0 + index)) known.in-Branch.is here in
+    let prefix : hash % 2 ^ s + (0 + index) * 2 ^ s ≡ hash % 2 ^ (s + 5) =
+        sym (bits_to hash s (hash % 2 ^ s) (0 + index) refl (sym known.mask-index.ensures.value ∙ omega)) in
+    let child = subst (λ c. InNode eq hs (s + 5) c 0 (make known.in-Branch.field-0)) prefix branch.1 in
+    ( subst (λ c. InNode eq hs (s + 5) (hash % 2 ^ (s + 5)) 0 (make c)) (sym known.deref-child.ensures.value) child
+    , known.requires.1
+    , branch.0 )
+
+abbrev reading : {V : Type 0} → Option (RefValue V) → Option V
+reading none = none
+reading (some v) = some v.now
+
+pub node_get-returns : needs.node_get-returns-goal
+node_get-returns g known =
+    let eq = g.K-PartialEq.eq in
+    let hs = Hashes g.S-BuildHasher.starts g.K-Hash.hash in
+    let s = known.args.shift in
+    let hash = known.args.hash in
+    let key = known.args.key.now in
+    let xs = known.args.node.now in
+    let index = known.mask-index.result in
+    let alike = equal_keys eq g.K-Hash.hash g.S-SteadyHasher.is_steady g.K-Hash.respects_eq in
+    let routed = route eq hs alike s (hash % 2 ^ s) 0 xs known.requires.0 (mod-lt hash (power_pos s)) key hash
+        known.requires.1 (omega) in
+    let at : get_elem? xs (mask hash s - 0) ≡ some known.element-value.value =
+        ap (get_elem? xs) (omega only (known.mask-index.ensures.value))
+        ∙ sym (ap (λ l. get_elem? l index) known.deref.ensures.value) ∙ known.element-value.is in
+    let slot_is = routed ∙ ap (in_slot (eq key)) at in
+    elim known.match-deref.branch [
+      | inl way ↦
+          ap reading way.value-is ∙ sym (ap value_of (slot_is ∙ ap (λ o. in_slot (eq key) (some o)) way.in-None.is))
+      | inr way ↦
+          let into = slot_is ∙ ap (λ o. in_slot (eq key) (some o)) way.in-Some.is in
+          ap reading way.value-is
+          ∙ elim way.match-deref-in-Some.branch [
+              | inl w ↦
+                  let k = w.in-Single.field-0 in
+                  let v = w.in-Single.field-1 in
+                  let pairs_is = ap entry_pairs w.in-Single.is in
+                  ap reading w.value-is
+                  ∙ elim w.if-eq.branch [
+                      | inl w2 ↦
+                          ap reading w2.value-is
+                          ∙ sym (ap value_of (into ∙ ap (found (eq key)) pairs_is
+                              ∙ cons_hit (eq key) (k, v) [] (sym w.eq.ensures.value ∙ w2.if-eq.is)))
+                      | inr w2 ↦
+                          ap reading w2.value-is
+                          ∙ sym (ap value_of (into ∙ ap (found (eq key)) pairs_is
+                              ∙ cons_skip (eq key) (k, v) [] (sym w.eq.ensures.value ∙ w2.if-eq.is)))
+                    ]
+              | inr more ↦
+                  elim more [
+                    | inl w ↦
+                        let c_is = sym w.deref-coll.ensures.value ∙ w.fields_of-value.is in
+                        let pairs_is = ap entry_pairs w.in-Collision.is ∙ ap (λ c. c.1) c_is in
+                        ap reading w.value-is ∙ w.collision_get.ensures.value
+                        ∙ sym (ap value_of (into ∙ ap (found (eq key)) pairs_is))
+                    | inr w ↦
+                        let pairs_is = ap entry_pairs w.in-Branch.is
+                            ∙ ap (λ c. pairs (make c)) (sym w.deref-child.ensures.value) in
+                        ap reading w.value-is ∙ w.node_get.ensures.value
+                        ∙ sym (ap value_of (into ∙ ap (found (eq key)) pairs_is))
+                  ]
+            ]
+    ]

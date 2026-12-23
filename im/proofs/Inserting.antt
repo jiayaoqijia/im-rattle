@@ -1,0 +1,347 @@
+-- Copyright 2026 The im-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Putting a pair into the trie. The nodes on the path are copied if they are shared, and a copy equals its original.
+from RattleGenerated.Prelude use ThisTarget, inl, inr
+mod Inserting {𝓁} ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+use Rattle.im.crate.needs {𝓁} as needs
+from Rattle.alloc.contracts use vec-impl-Clone-for-Vec-T-A-members
+from Rattle.alloc.contracts {𝓁} use alloc-impl-Allocator-for-Global-members
+from Rattle.core.contracts use option-Option-impl-Clone-members
+from Rattle.core.specs.Lemmas.Traits.Clone use either_equal
+from Rattle.core.specs.Traits.Hash use Hashes
+from Rattle.im.contracts use impl-Clone-for-CollisionNode-K-V-members, impl-Clone-for-Entry-K-V-members
+from Rattle.im.crate.proofs.Building use law
+from Rattle.im.crate.proofs.Hashing use equal_keys
+from Rattle.im.crate.proofs.Levels use all_bits, bits_to, mask_lt
+from Rattle.im.crate.proofs.Lists use cons_gone, cons_hit, cons_skip, flip, puts_push, puts_set
+from Rattle.im.crate.proofs.Merging {𝓁} use small
+from Rattle.im.crate.proofs.Putting use puts_swap
+from Rattle.im.crate.proofs.Spreading use bound_after, chain, finish, in_its_slot
+from Rattle.im.crate.proofs.Trie use node_at, node_length, slot_pairs
+from Rattle.im.specs use AllHashed, Apart, Entry, Hashed, InEntry, InNode, Puts, branch, collision, entry_pairs, found, make, mask, pairs, single
+from native.List use get_elem?, length, set
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Bounds
+
+pub node_insert-in_bounds-value : needs.node_insert-in_bounds-value-goal
+node_insert-in_bounds-value g known =
+    omega only (node_length g.K-PartialEq.eq (Hashes g.S-BuildHasher.starts g.K-Hash.hash) known.args.shift
+        (known.args.hash % 2 ^ known.args.shift) 0 known.args.node.old known.requires.0, ap length known.deref_mut.ensures.before,
+      known.mask-index.ensures.value, mask_lt known.args.hash known.args.shift)
+
+pub node_insert-in_bounds-value-2 : needs.node_insert-in_bounds-value-2-goal
+node_insert-in_bounds-value-2 g known =
+    bound_after known.args.node.old known.deref_mut.result.old known.deref_mut.result.new known.borrow-deref_mut.new
+      known.deref_mut-in-None.result.old known.mask-index.result known.borrow-replace.new known.deref_mut.ensures.before
+      known.deref_mut.ensures.after known.end-value known.deref_mut-in-None.ensures.before
+      (omega only (node_length g.K-PartialEq.eq (Hashes g.S-BuildHasher.starts g.K-Hash.hash) known.args.shift
+          (known.args.hash % 2 ^ known.args.shift) 0 known.args.node.old known.requires.0,
+        known.mask-index.ensures.value, mask_lt known.args.hash known.args.shift))
+
+pub node_insert-in_bounds-value-3 : needs.node_insert-in_bounds-value-3-goal
+node_insert-in_bounds-value-3 g known =
+    bound_after known.args.node.old known.deref_mut.result.old known.deref_mut.result.new known.borrow-deref_mut.new
+      known.deref_mut-then-eq.result.old known.mask-index.result known.borrow-replace.new known.deref_mut.ensures.before
+      known.deref_mut.ensures.after known.end-value known.deref_mut-then-eq.ensures.before
+      (omega only (node_length g.K-PartialEq.eq (Hashes g.S-BuildHasher.starts g.K-Hash.hash) known.args.shift
+          (known.args.hash % 2 ^ known.args.shift) 0 known.args.node.old known.requires.0,
+        known.mask-index.ensures.value, mask_lt known.args.hash known.args.shift))
+
+pub node_insert-in_bounds-value-4 : needs.node_insert-in_bounds-value-4-goal
+node_insert-in_bounds-value-4 g known =
+    bound_after known.args.node.old known.deref_mut.result.old known.deref_mut.result.new known.borrow-deref_mut.new
+      known.deref_mut-then-shift-ge32.result.old known.mask-index.result known.borrow-replace.new known.deref_mut.ensures.before
+      known.deref_mut.ensures.after known.end-value known.deref_mut-then-shift-ge32.ensures.before
+      (omega only (node_length g.K-PartialEq.eq (Hashes g.S-BuildHasher.starts g.K-Hash.hash) known.args.shift
+          (known.args.hash % 2 ^ known.args.shift) 0 known.args.node.old known.requires.0,
+        known.mask-index.ensures.value, mask_lt known.args.hash known.args.shift))
+
+pub node_insert-in_bounds-value-5 : needs.node_insert-in_bounds-value-5-goal
+node_insert-in_bounds-value-5 g known =
+    bound_after known.args.node.old known.deref_mut.result.old known.deref_mut.result.new known.borrow-deref_mut.new
+      known.deref_mut-else-shift-ge32.result.old known.mask-index.result known.borrow-replace.new known.deref_mut.ensures.before
+      known.deref_mut.ensures.after known.end-value known.deref_mut-else-shift-ge32.ensures.before
+      (omega only (node_length g.K-PartialEq.eq (Hashes g.S-BuildHasher.starts g.K-Hash.hash) known.args.shift
+          (known.args.hash % 2 ^ known.args.shift) 0 known.args.node.old known.requires.0,
+        known.mask-index.ensures.value, mask_lt known.args.hash known.args.shift))
+
+pub node_insert-in_bounds-value-6 : needs.node_insert-in_bounds-value-6-goal
+node_insert-in_bounds-value-6 g known =
+    bound_after known.args.node.old known.deref_mut.result.old known.deref_mut.result.new known.borrow-deref_mut.new
+      known.deref_mut-in-Collision.result.old known.mask-index.result known.borrow-replace.new known.deref_mut.ensures.before
+      known.deref_mut.ensures.after known.end-value known.deref_mut-in-Collision.ensures.before
+      (omega only (node_length g.K-PartialEq.eq (Hashes g.S-BuildHasher.starts g.K-Hash.hash) known.args.shift
+          (known.args.hash % 2 ^ known.args.shift) 0 known.args.node.old known.requires.0,
+        known.mask-index.ensures.value, mask_lt known.args.hash known.args.shift))
+
+pub node_insert-in_bounds-value-7 : needs.node_insert-in_bounds-value-7-goal
+node_insert-in_bounds-value-7 g known =
+    bound_after known.args.node.old known.deref_mut.result.old known.deref_mut.result.new known.borrow-deref_mut.new
+      known.deref_mut-in-Branch.result.old known.mask-index.result known.borrow-replace.new known.deref_mut.ensures.before
+      known.deref_mut.ensures.after known.end-value known.deref_mut-in-Branch.ensures.before
+      (omega only (node_length g.K-PartialEq.eq (Hashes g.S-BuildHasher.starts g.K-Hash.hash) known.args.shift
+          (known.args.hash % 2 ^ known.args.shift) 0 known.args.node.old known.requires.0,
+        known.mask-index.ensures.value, mask_lt known.args.hash known.args.shift))
+
+-- ---- The slot of the key's hash, each way
+
+abbrev Summary : (g : _) (known : needs.node_insert-known-34 g) → Type 0
+Summary g known =
+    (old : Option (Entry g.K.Value g.V.Value)) × (e : Entry g.K.Value g.V.Value)
+    × (get_elem? known.args.node.old known.mask-index.result ≡ some old)
+    × Puts g.K-PartialEq.eq known.args.key known.args.value (slot_pairs old) (entry_pairs e)
+    × InEntry g.K-PartialEq.eq (Hashes g.S-BuildHasher.starts g.K-Hash.hash) known.args.shift
+        (known.args.hash % 2 ^ known.args.shift) (0 + known.mask-index.result) e
+    × (known.args.node.new ≡ set known.args.node.old known.mask-index.result (some e))
+    × (known.match-old.value ≡ found (g.K-PartialEq.eq known.args.key) (slot_pairs old))
+
+summary : (g : _) (known : needs.node_insert-known-34 g) → Summary g known
+summary g known =
+    let eq = g.K-PartialEq.eq in
+    let laws = g.K-Eq.laws in
+    let hs = Hashes g.S-BuildHasher.starts g.K-Hash.hash in
+    let s = known.args.shift in
+    let H = known.args.hash in
+    let p = H % 2 ^ s in
+    let key = known.args.key in
+    let value = known.args.value in
+    let kv : g.K.Value × g.V.Value = (key, value) in
+    let idx = known.mask-index.result in
+    let xs0 = known.args.node.old in
+    let inv = known.requires.0 in
+    let hk = known.requires.1 in
+    let m : mask H s ≡ 0 + idx = sym known.mask-index.ensures.value ∙ omega in
+    let r_old = known.deref_mut.result.old in
+    let r_new = known.deref_mut.result.new in
+    let b = known.borrow-deref_mut.new in
+    let n = known.borrow-replace.new in
+    let r0 = known.deref_mut.ensures.before in
+    let rb = known.deref_mut.ensures.after in
+    let rs = known.end-value in
+    let at : get_elem? xs0 idx ≡ some known.replace-old.result =
+        sym (ap (λ l. get_elem? l idx) r0) ∙ known.element-value.is ∙ ap some (sym known.replace-old.ensures.value) in
+    elim known.match-old.branch [
+      | inl way ↦
+          ( none, single key value H, at ∙ ap some way.in-None.is
+          , puts_push eq laws [] key value refl
+          , (hk, refl, m)
+          , chain xs0 r_old r_new b _ _ known.args.node.new idx n _ r0 rb rs
+              way.deref_mut-in-None.ensures.before way.deref_mut-in-None.ensures.after way.end-value-2
+          , way.value-is )
+      | inr way ↦
+          let at_some = at ∙ ap some way.in-Some.is in
+          let here0 = node_at eq hs s p 0 idx xs0 way.in-Some.field-0 inv at_some in
+          elim way.match-old-in-Some.branch [
+            | inl w ↦
+                let c = w.in-Single.field-0 in
+                let cv = w.in-Single.field-1 in
+                let ch = w.in-Single.field-2 in
+                let cp : g.K.Value × g.V.Value = (c, cv) in
+                let at_c = at_some ∙ ap (λ x. some (some x)) w.in-Single.is in
+                let hc : InEntry eq hs s p (0 + idx) (single c cv ch) = subst (InEntry eq hs s p (0 + idx)) w.in-Single.is here0 in
+                elim w.if-eq.branch [
+                  | inl v ↦
+                      let ck : eq c key ≡ _ = sym w.eq.ensures.value ∙ v.if-eq.is in
+                      let kc = flip {V = g.V.Value} eq laws c key ck in
+                      ( some (single c cv ch), single key value H, at_c
+                      , puts_set eq laws (cp ∷ []) 0 cp key value (refl, tt) refl kc
+                      , (hk, refl, m)
+                      , chain xs0 r_old r_new b _ _ known.args.node.new idx n _ r0 rb rs
+                          v.deref_mut-then-eq.ensures.before v.deref_mut-then-eq.ensures.after v.end-value-2
+                      , way.value-is ∙ w.value-is ∙ v.value-is ∙ sym (cons_hit (eq key) cp [] kc) )
+                  | inr v ↦
+                      let ck : eq c key ≡ _ = sym w.eq.ensures.value ∙ v.if-eq.is in
+                      let kc = laws.symm key c ∙ ck in
+                      let gone : found (eq key) (cp ∷ []) ≡ none = cons_skip (eq key) cp [] kc in
+                      let res = way.value-is ∙ w.value-is ∙ v.value-is ∙ sym gone in
+                      let pushed : Puts eq key value (cp ∷ []) (cp ∷ kv ∷ []) = puts_push eq laws (cp ∷ []) key value gone in
+                      elim v.if-shift-ge32.branch [
+                        | inl u ↦
+                            let items_is : u.borrow-push-then-shift-ge32.new ≡ cp ∷ kv ∷ [] =
+                                u.push-then-shift-ge32.ensures.value
+                                ∙ ap (λ l. l ++ [ kv ]) (u.push.ensures.value ∙ ap (λ l. l ++ [ cp ]) u.with_capacity-data.ensures.value) in
+                            let e = collision u.new.result.0 u.new.result.1 in
+                            let e_is : e ≡ collision H (cp ∷ kv ∷ []) =
+                                ap (λ x. collision x.0 x.1) u.new.ensures.value ∙ ap (collision H) items_is in
+                            let ge = u.if-shift-ge32.is in
+                            let ch_H : ch ≡ H =
+                                sym (all_bits ch s ge (small hs c ch hc.0)) ∙ bits_to ch s p (0 + idx) hc.1 hc.2
+                                ∙ sym (bits_to H s p (0 + idx) refl m) ∙ all_bits H s ge (small hs key H hk) in
+                            let here_c : InEntry eq hs s p (0 + idx) (collision H (cp ∷ kv ∷ [])) =
+                                ( ge, (subst (Hashed hs c) ch_H hc.0, (hk, tt)), refl, m, omega
+                                , (cons_gone (eq c) kv [] ck refl, (refl, tt)) ) in
+                            ( some (single c cv ch), e, at_c
+                            , subst (λ x. Puts eq key value (cp ∷ []) (entry_pairs x)) (sym e_is) pushed
+                            , subst (InEntry eq hs s p (0 + idx)) (sym e_is) here_c
+                            , chain xs0 r_old r_new b _ _ known.args.node.new idx n _ r0 rb rs
+                                u.deref_mut-then-shift-ge32.ensures.before u.deref_mut-then-shift-ge32.ensures.after u.end-value-2
+                            , res )
+                        | inr u ↦
+                            let child = u.merge_values-child.result in
+                            let e = branch (make u.new-else-shift-ge32.result) in
+                            let e_is : e ≡ branch (make child) = ap (λ x. branch (make x)) u.new-else-shift-ge32.ensures.value in
+                            let put_child : Puts eq key value (cp ∷ []) (pairs (make child)) =
+                                elim u.merge_values-child.ensures.shape [
+                                  | inl one ↦ subst (Puts eq key value (cp ∷ [])) (sym one) pushed
+                                  | inr two ↦ subst (Puts eq key value (cp ∷ [])) (sym two) (puts_swap eq laws key value (cp ∷ []) cp kv ck pushed)
+                                ] in
+                            let pre : ch % 2 ^ (s + 5) ≡ p + (0 + idx) * 2 ^ s = bits_to ch s p (0 + idx) hc.1 hc.2 in
+                            let here_b : InEntry eq hs s p (0 + idx) (branch (make child)) =
+                                (u.if-shift-ge32.is, subst (λ q. InNode eq hs (s + 5) q 0 (make child)) pre u.merge_values-child.ensures.placed) in
+                            ( some (single c cv ch), e, at_c
+                            , subst (λ x. Puts eq key value (cp ∷ []) (entry_pairs x)) (sym e_is) put_child
+                            , subst (InEntry eq hs s p (0 + idx)) (sym e_is) here_b
+                            , chain xs0 r_old r_new b _ _ known.args.node.new idx n _ r0 rb rs
+                                u.deref_mut-else-shift-ge32.ensures.before u.deref_mut-else-shift-ge32.ensures.after u.end-value-2
+                            , res )
+                      ]
+                ]
+            | inr more ↦
+                elim more [
+                  | inl w ↦
+                      let f = w.in-Collision.field-0 in
+                      let at_c = at_some ∙ ap (λ x. some (some x)) w.in-Collision.is in
+                      let hcol : InEntry eq hs s p (0 + idx) (collision f.0 f.1) = subst (InEntry eq hs s p (0 + idx)) w.in-Collision.is here0 in
+                      let members = impl-Clone-for-CollisionNode-K-V-members _ _ g.K-Clone g.K-ExactClone g.V-Clone g.V-ExactClone in
+                      let copied = either_equal {R = members.is_clone} (law members.exact tt) _ _ w.make_mut.ensures.value in
+                      let fq = sym copied ∙ w.fields_of-value.is in
+                      let fh = w.fields_of-value.hash in
+                      let fd = w.fields_of-value.data in
+                      let data2 = w.borrow-collision_insert.new in
+                      let ins = w.collision_insert-result.ensures in
+                      let e = collision w.borrow-make_mut.new.0 w.borrow-make_mut.new.1 in
+                      let e_is : e ≡ collision fh data2 = ap (λ x. collision x.0 x.1) (w.make_mut.ensures.unnamed-2 ∙ w.end-value-2) in
+                      let dq : f.1 ≡ fd = ap (λ x. x.1) fq in
+                      let hq : f.0 ≡ fh = ap (λ x. x.0) fq in
+                      let ge = hcol.0 in
+                      let fh_lt : fh < 4294967296 = w.ranges-fields_of-value.value-hash in
+                      let fh_pre : fh % 2 ^ s ≡ p = subst (λ x. x % 2 ^ s ≡ p) hq hcol.2 in
+                      let fh_m : mask fh s ≡ 0 + idx = subst (λ x. mask x s ≡ 0 + idx) hq hcol.3 in
+                      let fh_H : fh ≡ H =
+                          sym (all_bits fh s ge fh_lt) ∙ bits_to fh s p (0 + idx) fh_pre fh_m
+                          ∙ sym (bits_to H s p (0 + idx) refl m) ∙ all_bits H s ge (small hs key H hk) in
+                      let all_old : AllHashed hs fh fd = subst (AllHashed hs fh) dq (subst (λ h. AllHashed hs h f.1) hq hcol.1) in
+                      let here_c : InEntry eq hs s p (0 + idx) (collision fh data2) =
+                          ( ge, ins.hashed fh all_old (subst (Hashed hs key) (sym fh_H) hk), fh_pre, fh_m
+                          , omega only (ins.after.size, hcol.4, ap length dq)
+                          , ins.apart ) in
+                      ( some (collision f.0 f.1), e, at_c
+                      , subst (λ x. Puts eq key value f.1 (entry_pairs x)) (sym e_is)
+                          (subst (λ d. Puts eq key value d data2) (sym dq) ins.after)
+                      , subst (InEntry eq hs s p (0 + idx)) (sym e_is) here_c
+                      , chain xs0 r_old r_new b _ _ known.args.node.new idx n _ r0 rb rs
+                          w.deref_mut-in-Collision.ensures.before w.deref_mut-in-Collision.ensures.after w.end-value-3
+                      , way.value-is ∙ w.value-is ∙ ins.value ∙ ap (found (eq key)) (sym dq) )
+                  | inr w ↦
+                      let f = w.in-Branch.field-0 in
+                      let at_b = at_some ∙ ap (λ x. some (some x)) w.in-Branch.is in
+                      let hb : InEntry eq hs s p (0 + idx) (branch (make f)) = subst (InEntry eq hs s p (0 + idx)) w.in-Branch.is here0 in
+                      let members = vec-impl-Clone-for-Vec-T-A-members _ _ (option-Option-impl-Clone-members _
+                          (impl-Clone-for-Entry-K-V-members _ _ g.K-Clone g.K-ExactClone g.V-Clone g.V-ExactClone)) alloc-impl-Allocator-for-Global-members in
+                      let copied = either_equal {R = members.is_clone} (law members.exact tt) _ _ w.make_mut-in-Branch.ensures.value in
+                      let r = w.node_insert-result.ensures in
+                      let rnew = w.make_mut-in-Branch.result.new in
+                      let e = branch (make w.borrow-make_mut-in-Branch.new) in
+                      let e_is : e ≡ branch (make rnew) = ap (λ x. branch (make x)) w.make_mut-in-Branch.ensures.unnamed-2 in
+                      let pre : H % 2 ^ (s + 5) ≡ p + (0 + idx) * 2 ^ s = bits_to H s p (0 + idx) refl m in
+                      let here_b : InEntry eq hs s p (0 + idx) (branch (make rnew)) =
+                          (hb.0, subst (λ q. InNode eq hs (s + 5) q 0 (make rnew)) pre r.placed) in
+                      ( some (branch (make f)), e, at_b
+                      , subst (λ x. Puts eq key value (pairs (make f)) (entry_pairs x)) (sym e_is)
+                          (subst (λ l. Puts eq key value (pairs (make l)) (pairs (make rnew))) copied r.after)
+                      , subst (InEntry eq hs s p (0 + idx)) (sym e_is) here_b
+                      , chain xs0 r_old r_new b _ _ known.args.node.new idx n _ r0 rb rs
+                          w.deref_mut-in-Branch.ensures.before w.deref_mut-in-Branch.ensures.after w.end-value-2
+                      , way.value-is ∙ w.value-is ∙ r.value ∙ ap (λ l. found (eq key) (pairs (make l))) copied )
+                ]
+          ]
+    ]
+
+pub node_insert-returns : needs.node_insert-returns-goal
+node_insert-returns g known =
+    let x = summary g known in
+    let alike = equal_keys g.K-PartialEq.eq g.K-Hash.hash g.S-SteadyHasher.is_steady g.K-Hash.respects_eq in
+    x.6 ∙ sym (in_its_slot g.K-PartialEq.eq g.K-Eq.laws (Hashes g.S-BuildHasher.starts g.K-Hash.hash) alike known.args.shift
+        known.mask-index.result known.args.hash known.args.node.old known.requires.0 known.args.key known.requires.1
+        (sym known.mask-index.ensures.value) x.0 x.2)
+
+pub node_insert-returns-clause-after : needs.node_insert-returns-clause-after-goal
+node_insert-returns-clause-after g known =
+    let x = summary g known in
+    let alike = equal_keys g.K-PartialEq.eq g.K-Hash.hash g.S-SteadyHasher.is_steady g.K-Hash.respects_eq in
+    (finish g.K-PartialEq.eq g.K-Eq.laws (Hashes g.S-BuildHasher.starts g.K-Hash.hash) alike known.args.shift
+        known.mask-index.result known.args.hash known.args.node.old known.args.node.new known.requires.0 known.args.key
+        known.args.value known.requires.1 (sym known.mask-index.ensures.value) x.0 x.1 x.2 x.3 x.4 x.5).0
+
+pub node_insert-returns-clause-placed : needs.node_insert-returns-clause-placed-goal
+node_insert-returns-clause-placed g known =
+    let x = summary g known in
+    let alike = equal_keys g.K-PartialEq.eq g.K-Hash.hash g.S-SteadyHasher.is_steady g.K-Hash.respects_eq in
+    (finish g.K-PartialEq.eq g.K-Eq.laws (Hashes g.S-BuildHasher.starts g.K-Hash.hash) alike known.args.shift
+        known.mask-index.result known.args.hash known.args.node.old known.args.node.new known.requires.0 known.args.key
+        known.args.value known.requires.1 (sym known.mask-index.ensures.value) x.0 x.1 x.2 x.3 x.4 x.5).1
+
+-- ---- What the callees need
+
+pub node_insert-merge_values-child-requires : needs.node_insert-merge_values-child-requires-goal
+node_insert-merge_values-child-requires g known =
+    let eq = g.K-PartialEq.eq in
+    let hs = Hashes g.S-BuildHasher.starts g.K-Hash.hash in
+    let s = known.args.shift in
+    let H = known.args.hash in
+    let p = H % 2 ^ s in
+    let idx = known.mask-index.result in
+    let m : mask H s ≡ 0 + idx = sym known.mask-index.ensures.value ∙ omega in
+    let at : get_elem? known.args.node.old idx ≡ some (some (single known.in-Single.field-0 known.in-Single.field-1 known.in-Single.field-2)) =
+        sym (ap (λ l. get_elem? l idx) known.deref_mut.ensures.before) ∙ known.element-value.is
+        ∙ ap some (sym known.replace-old.ensures.value ∙ known.in-Some.is ∙ ap some known.in-Single.is) in
+    let hc = node_at eq hs s p 0 idx known.args.node.old _ known.requires.0 at in
+    let ch = known.in-Single.field-2 in
+    ( known.if-shift-ge32.is
+    , bits_to ch s p (0 + idx) hc.1 hc.2 ∙ sym (bits_to H s p (0 + idx) refl m)
+    , hc.0, known.requires.1
+    , sym known.eq.ensures.value ∙ known.if-eq.is )
+
+pub node_insert-collision_insert-result-requires : needs.node_insert-collision_insert-result-requires-goal
+node_insert-collision_insert-result-requires g known =
+    let eq = g.K-PartialEq.eq in
+    let hs = Hashes g.S-BuildHasher.starts g.K-Hash.hash in
+    let s = known.args.shift in
+    let p = known.args.hash % 2 ^ s in
+    let idx = known.mask-index.result in
+    let f = known.in-Collision.field-0 in
+    let at : get_elem? known.args.node.old idx ≡ some (some (collision f.0 f.1)) =
+        sym (ap (λ l. get_elem? l idx) known.deref_mut.ensures.before) ∙ known.element-value.is
+        ∙ ap some (sym known.replace-old.ensures.value ∙ known.in-Some.is ∙ ap some known.in-Collision.is) in
+    let hcol = node_at eq hs s p 0 idx known.args.node.old _ known.requires.0 at in
+    let members = impl-Clone-for-CollisionNode-K-V-members _ _ g.K-Clone g.K-ExactClone g.V-Clone g.V-ExactClone in
+    let copied = either_equal {R = members.is_clone} (law members.exact tt) _ _ known.make_mut.ensures.value in
+    subst (Apart eq) (ap (λ x. x.1) (sym copied ∙ known.fields_of-value.is)) hcol.5
+
+pub node_insert-node_insert-result-requires : needs.node_insert-node_insert-result-requires-goal
+node_insert-node_insert-result-requires g known =
+    let eq = g.K-PartialEq.eq in
+    let hs = Hashes g.S-BuildHasher.starts g.K-Hash.hash in
+    let s = known.args.shift in
+    let H = known.args.hash in
+    let p = H % 2 ^ s in
+    let idx = known.mask-index.result in
+    let m : mask H s ≡ 0 + idx = sym known.mask-index.ensures.value ∙ omega in
+    let f = known.in-Branch.field-0 in
+    let at : get_elem? known.args.node.old idx ≡ some (some (branch (make f))) =
+        sym (ap (λ l. get_elem? l idx) known.deref_mut.ensures.before) ∙ known.element-value.is
+        ∙ ap some (sym known.replace-old.ensures.value ∙ known.in-Some.is ∙ ap some known.in-Branch.is) in
+    let hb = node_at eq hs s p 0 idx known.args.node.old _ known.requires.0 at in
+    let members = vec-impl-Clone-for-Vec-T-A-members _ _ (option-Option-impl-Clone-members _
+        (impl-Clone-for-Entry-K-V-members _ _ g.K-Clone g.K-ExactClone g.V-Clone g.V-ExactClone)) alloc-impl-Allocator-for-Global-members in
+    let copied = either_equal {R = members.is_clone} (law members.exact tt) _ _ known.make_mut-in-Branch.ensures.value in
+    let pre : H % 2 ^ (s + 5) ≡ p + (0 + idx) * 2 ^ s = bits_to H s p (0 + idx) refl m in
+    ( subst (λ q. InNode eq hs (s + 5) q 0 (make known.make_mut-in-Branch.result.old)) (sym pre)
+        (subst (λ l. InNode eq hs (s + 5) (p + (0 + idx) * 2 ^ s) 0 (make l)) (sym copied) hb.1)
+    , known.requires.1, hb.0 )
